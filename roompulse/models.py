@@ -177,6 +177,10 @@ class ResourceRequest(models.Model):
     quantity    = models.IntegerField(default=1)
     urgency     = models.CharField(max_length=10, choices=URGENCY_CHOICES, default='normal')
     reason      = models.CharField(max_length=300, blank=True)
+    # HO or Plant, as on SupportTicket: decides which admins are offered to
+    # handle it (their AdminUser.location). Blank on older requests.
+    LOCATION_CHOICES = [('ho', 'HO'), ('plant', 'Plant')]
+    location    = models.CharField(max_length=10, choices=LOCATION_CHOICES, blank=True, default='')
     needed_by   = models.DateField(null=True, blank=True)
 
     status         = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', db_index=True)
@@ -279,6 +283,11 @@ class SupportTicket(models.Model):
     subject     = models.CharField(max_length=200)
     description = models.TextField(blank=True)
     related_to  = models.CharField(max_length=100, blank=True)
+    # HO or Plant: where the person raising it is. Chosen on the IT ticket
+    # form, and it decides which IT people are offered to handle it (their
+    # AdminUser.location). Blank on older tickets and on logged work.
+    LOCATION_CHOICES = [('ho', 'HO'), ('plant', 'Plant')]
+    location    = models.CharField(max_length=10, choices=LOCATION_CHOICES, blank=True, default='')
 
     status         = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending', db_index=True)
     reviewed_by    = models.CharField(max_length=200, blank=True)
@@ -541,10 +550,16 @@ class AdminUser(models.Model):
     in auth.py returns this `scope` value directly as the caller's role.
     """
     SCOPE_CHOICES = [('admin', 'Admin'), ('it_support', 'IT Support')]
+    # Where this person looks after tickets from: Head Office or the Plant.
+    # Set by the Super Admin under Manage. An IT ticket asks which one the
+    # person raising it is at, and offers only the IT people for that place
+    # (see LOCATION_CHOICES on SupportTicket). Blank = not set yet.
+    LOCATION_CHOICES = [('', 'Not set'), ('ho', 'HO'), ('plant', 'Plant')]
 
     email      = models.EmailField(unique=True)
     name       = models.CharField(max_length=200, blank=True)
     scope      = models.CharField(max_length=20, choices=SCOPE_CHOICES, default='admin')
+    location   = models.CharField(max_length=10, choices=LOCATION_CHOICES, blank=True, default='')
     added_by   = models.CharField(max_length=200, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -553,3 +568,36 @@ class AdminUser(models.Model):
 
     def __str__(self):
         return self.email
+
+
+class HelpDeskNotice(models.Model):
+    """A notice in Help Desk's bell (top-right of the tool): something that
+    happened to a request that is this person's business.
+
+    One case, for now (see notice_store.py): a room booking, admin request
+    or IT ticket the desk had APPROVED, then cancelled by the same person who
+    raised it. The notice goes to the desk person it was assigned to, and to
+    whoever approved it -- never everybody -- so nobody sees a colleague's
+    requests.
+
+    Text is snapshotted, like TicketEvent: the notice still reads correctly
+    if the request or the person is later changed or removed.
+    """
+    KINDS = [('booking', 'Room booking'), ('resource', 'Admin request'), ('ticket', 'IT ticket')]
+
+    recipient_email = models.EmailField(db_index=True)
+    kind       = models.CharField(max_length=20, choices=KINDS)
+    object_id  = models.IntegerField()
+    action     = models.CharField(max_length=20, default='cancelled')
+    title      = models.CharField(max_length=200)
+    body       = models.CharField(max_length=500, blank=True)
+    actor_name = models.CharField(max_length=200, blank=True)
+    read_at    = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['recipient_email', 'read_at'])]
+
+    def __str__(self):
+        return f'{self.title} -> {self.recipient_email}'

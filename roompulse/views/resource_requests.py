@@ -10,10 +10,10 @@ from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework.response import Response
 
-from .. import notify
+from .. import notice_store, notify
 from ..models import ResourceRequest
 from ..people import apply_names
-from ..assignment import admin_queue_for, raised_by, resolve as resolve_assignee
+from ..assignment import admin_queue_for, clean_location, raised_by, resolve as resolve_assignee
 from ..handover import transfer as handover, trail_for
 from .perms import actor_role, require_signed_in
 
@@ -36,6 +36,7 @@ def _brief(r, trails=None):
         'item_name': r.item_name, 'quantity': r.quantity,
         'urgency': r.urgency, 'urgency_label': r.get_urgency_display(),
         'reason': r.reason, 'needed_by': r.needed_by.isoformat() if r.needed_by else None,
+        'location': r.location, 'location_label': r.get_location_display() if r.location else '',
         'status': r.status, 'reviewed_by': r.reviewed_by,
         'assigned_to_email': r.assigned_to_email,
         'assigned_to_name': r.assigned_to_name,
@@ -122,12 +123,17 @@ class ResourceRequestListView(APIView):
         auto_approve = role in ('admin', 'super_admin')
         # Addressed to somebody on the desk, from the roster, before
         # anything is written. A request nobody owns is what this replaces.
-        chosen = resolve_assignee('admin', d.get('assigned_to_email'))
+        # HO or Plant: which admins may take it (their roster location).
+        location = clean_location(d.get('location'))
+        if d.get('location') and not location:
+            return Response({'error': 'Choose HO or Plant.'}, status=400)
+        chosen = resolve_assignee('admin', d.get('assigned_to_email'), location)
         if isinstance(chosen, str):
             return Response({'error': chosen}, status=400)
         assigned_email, assigned_name = chosen
 
         req = ResourceRequest.objects.create(
+            location=location,
             assigned_to_email=assigned_email, assigned_to_name=assigned_name,
             requested_by_name=name[:200], requested_by_email=email,
             department=str(d.get('department') or '').strip()[:150],
@@ -233,6 +239,8 @@ class ResourceRequestActionView(APIView):
                 return Response({'error': 'You can only cancel your own requests.'}, status=403)
             if req.status in ('cancelled', 'fulfilled'):
                 return Response({'error': f'This request is already {req.status}.'}, status=400)
+            # Before the cancel overwrites them (see roompulse/notice_store.py).
+            was, approved_by = req.status, req.reviewed_by
             req.status = 'cancelled'
             req.reviewed_by = email
             req.reviewed_at = timezone.now()
@@ -240,6 +248,7 @@ class ResourceRequestActionView(APIView):
                 req.admin_remarks = str(request.data.get('remarks') or '').strip()[:300]
             req.save()
             notify.moved('resource', req, 'cancelled', email, req.admin_remarks)
+            notice_store.approved_then_cancelled('resource', req, was, approved_by, email)
             return Response({'message': 'Request cancelled.', 'request': _brief(req)})
 
         return Response({'error': 'Invalid action.'}, status=400)

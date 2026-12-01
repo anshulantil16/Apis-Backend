@@ -14,7 +14,9 @@ from .perms import actor_role, require_signed_in
 
 
 class DeskStaffView(APIView):
-    """GET ?desk=it|admin -> [{email, name}], for the picker."""
+    """GET ?desk=it|admin -> [{email, name, location}], for the picker.
+    `location` is 'ho', 'plant' or '' (not set); the form uses it to offer
+    only the people for the place the request is from."""
 
     def get(self, request):
         if (err := require_signed_in(request)):
@@ -29,7 +31,8 @@ class DeskStaffView(APIView):
         proper = name_map([a.email for a in people])
         return Response({'results': [
             {'email': a.email,
-             'name': proper.get(a.email.lower()) or a.name or a.email.split('@')[0]}
+             'name': proper.get(a.email.lower()) or a.name or a.email.split('@')[0],
+             'location': a.location}
             for a in people
         ]})
 

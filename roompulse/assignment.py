@@ -46,13 +46,28 @@ def desk_of(email):
     return SCOPE_DESK.get(row.scope, '') if row else ''
 
 
-def resolve(desk, raw_email):
+LOCATION_LABEL = {'ho': 'HO', 'plant': 'Plant'}
+
+
+def clean_location(raw):
+    """-> 'ho' | 'plant', or '' if it is neither."""
+    v = str(raw or '').strip().lower()
+    return v if v in LOCATION_LABEL else ''
+
+
+def resolve(desk, raw_email, location=''):
     """-> (email, name) for a chosen person, or an error string.
 
     Required, by decision: every request is addressed to somebody from the
     moment it is raised. The name is returned alongside the address and
     stored with it, so if that person later leaves the roster the record of
     who dealt with this still reads.
+
+    `location` (HO / Plant), when given, must match the person's own, if the
+    Super Admin has set one for them: an HO ticket cannot be addressed to the
+    Plant's IT person by editing the request. Somebody with no location set
+    yet is accepted for either, so the desk keeps working while the roster
+    is being filled in.
     """
     email = str(raw_email or '').strip().lower()
     if not email:
@@ -63,6 +78,10 @@ def resolve(desk, raw_email):
         # is not on this desk, which is either a stale roster in a page left
         # open, or somebody editing the request by hand.
         return 'That person is not on this desk. Pick somebody from the list.'
+    if location and person.location and person.location != location:
+        return (f'{person.name or person.email} handles '
+                f'{LOCATION_LABEL[person.location]} requests. Pick somebody for '
+                f'{LOCATION_LABEL[location]}.')
     return person.email, (person.name or person.email.split('@')[0])
 
 

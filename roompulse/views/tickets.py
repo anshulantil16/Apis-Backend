@@ -13,13 +13,13 @@ from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
 import os
 
-from .. import notify
+from .. import notice_store, notify
 from ..attachments import url_for as attachment_url
 from ..people import apply_names
 from ..models import (ResourceRequest, SupportTicket, TicketAttachment,
                       TicketEvent)
 from ..worktime import after_hours_minutes, resolve_time
-from ..assignment import raised_by, resolve as resolve_assignee, tickets_for
+from ..assignment import clean_location, raised_by, resolve as resolve_assignee, tickets_for
 from ..handover import transfer as handover, trail_for
 from .perms import actor_role, require_signed_in
 
@@ -100,6 +100,7 @@ def _brief(t, request=None, trails=None):
         'category': t.category, 'category_label': t.get_category_display(),
         'priority': t.priority, 'priority_label': t.get_priority_display(),
         'subject': t.subject, 'description': t.description, 'related_to': t.related_to,
+        'location': t.location, 'location_label': t.get_location_display() if t.location else '',
         'attachments': [{'id': a.id, 'name': a.original_name or a.file.name, 'url': _url(a)}
                         for a in t.attachments.all()],
         'status': t.status, 'status_label': t.get_status_display(),
@@ -267,7 +268,11 @@ class TicketListView(APIView):
 
         # Addressed to somebody, from the roster, before anything else is
         # written. A request nobody owns is the thing this replaces.
-        chosen = resolve_assignee('it', d.get('assigned_to_email'))
+        # HO or Plant: which IT people may take it (their roster location).
+        location = clean_location(d.get('location'))
+        if d.get('location') and not location:
+            return Response({'error': 'Choose HO or Plant.'}, status=400)
+        chosen = resolve_assignee('it', d.get('assigned_to_email'), location)
         if isinstance(chosen, str):
             return Response({'error': chosen}, status=400)
         assigned_email, assigned_name = chosen
@@ -280,6 +285,7 @@ class TicketListView(APIView):
             department=str(d.get('department') or '').strip()[:150],
             category=category, priority=priority, subject=subject[:200], description=description,
             related_to=str(d.get('related_to') or '').strip()[:100],
+            location=location,
             status='approved' if auto_approve else 'pending',
             reviewed_by=email if auto_approve else '',
             reviewed_at=timezone.now() if auto_approve else None,
@@ -524,8 +530,14 @@ class TicketActionView(APIView):
             is_owner = email == ticket.requested_by_email.lower()
             if not (is_owner or is_it_staff):
                 return Response({'error': 'You can only cancel your own tickets.'}, status=403)
-            if ticket.status != 'pending':
-                return Response({'error': 'Only a pending ticket can be cancelled.'}, status=400)
+            # Pending, or approved but not yet started: once IT is working on
+            # it, or has finished, there is nothing left to withdraw. The
+            # person who raised it may withdraw an approved one -- that is
+            # the case the Help Desk bell tells IT about (notice_store.py).
+            if ticket.status not in ('pending', 'approved'):
+                return Response({'error': 'Only a pending or approved ticket can be cancelled.'},
+                                status=400)
+            approved_by = ticket.reviewed_by
             # 'cancelled', not 'rejected'. Withdrawing a request and having it
             # turned down are different outcomes; writing both as rejected
             # left the difference in a free-text remark that the next action
@@ -538,6 +550,7 @@ class TicketActionView(APIView):
             ticket.save()
             _log(ticket, 'cancelled', role, email, ticket.admin_remarks, was)
             notify.moved('ticket', ticket, 'cancelled', email, ticket.admin_remarks)
+            notice_store.approved_then_cancelled('ticket', ticket, was, approved_by, email)
             return Response({'message': 'Ticket cancelled.', 'ticket': _brief(ticket, request)})
 
         return Response({'error': 'Invalid action.'}, status=400)

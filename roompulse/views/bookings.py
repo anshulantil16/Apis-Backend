@@ -4,7 +4,7 @@ from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework.response import Response
 
-from .. import notify
+from .. import notice_store, notify
 from ..models import Room, BookingRequest
 from ..people import apply_names
 from ..handover import transfer as handover, trail_for
@@ -164,7 +164,10 @@ class BookingListView(APIView):
 
         # Addressed to somebody on the desk, from the roster, before
         # anything is written. A request nobody owns is what this replaces.
-        chosen = resolve_assignee('admin', d.get('assigned_to_email'))
+        # The conference rooms are at Head Office, so a booking is an HO
+        # request: only HO admins (or admins with no location set yet) may
+        # be given it.
+        chosen = resolve_assignee('admin', d.get('assigned_to_email'), 'ho')
         if isinstance(chosen, str):
             return Response({'error': chosen}, status=400)
         assigned_email, assigned_name = chosen
@@ -323,6 +326,9 @@ class BookingActionView(APIView):
                 return Response({'error': 'You can only cancel your own bookings.'}, status=403)
             if booking.status == 'cancelled':
                 return Response({'error': 'This booking is already cancelled.'}, status=400)
+            # Before the cancel overwrites them: the bell needs to know it had
+            # been approved, and by whom (roompulse/notice_store.py).
+            was, approved_by = booking.status, booking.reviewed_by
             booking.status = 'cancelled'
             booking.reviewed_by = email
             booking.reviewed_at = timezone.now()
@@ -331,6 +337,7 @@ class BookingActionView(APIView):
             booking.save()
             notify.moved('booking', booking, 'cancelled', email,
                          booking.admin_remarks)
+            notice_store.approved_then_cancelled('booking', booking, was, approved_by, email)
             return Response({'message': 'Booking cancelled.', 'booking': _brief(booking)})
 
         return Response({'error': 'Invalid action.'}, status=400)
