@@ -1279,3 +1279,48 @@ class EveryToolIsSomethingAnAdministratorCanGrant(TestCase):
         from accounts.models import DEFAULT_APPS
         self.assertNotIn('talent-match', DEFAULT_APPS,
                          'a recruiting tool is not a default for every new joiner')
+
+
+class AdminLoginStatsTests(TestCase):
+    """The Sign-ins tool: a superadmin, or someone granted it; IST days,
+    each person counted once a day however often they sign in."""
+
+    URL = '/api/accounts/portal/sign-ins/'
+
+    def setUp(self):
+        self.admin = PortalUser.objects.create(
+            email=SUPERADMIN_BOOTSTRAP_EMAIL, employee_code='APIS-ADMIN',
+            name='Anshul Antil', is_superadmin=True)
+        self.auth = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(self.admin)}'}
+        self.a = PortalUser.objects.create(email='a@apisindia.com', employee_code='A1', name='Aa')
+        self.b = PortalUser.objects.create(email='b@apisindia.com', employee_code='B1', name='Bb')
+
+    def test_refuses_anyone_not_granted_it(self):
+        self.assertEqual(self.client.get(self.URL).status_code, 401)
+        plain = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(self.a)}'}
+        self.assertEqual(self.client.get(self.URL, **plain).status_code, 403)
+
+    def test_someone_granted_sign_ins_can_open_it(self):
+        from .models import AppKey
+        self.b.app_access = [AppKey.HOME, AppKey.SIGN_INS]
+        self.b.save()
+        granted = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(self.b)}'}
+        self.assertEqual(self.client.get(self.URL, **granted).status_code, 200)
+
+    def test_counts_people_once_and_every_sign_in(self):
+        PortalSession.start(self.a); PortalSession.start(self.a)        # A twice today
+        PortalSession.start(self.b)
+        PortalSession.objects.filter(user=self.b).update(              # B only yesterday
+            created_at=timezone.now() - timedelta(days=1))
+        d = self.client.get(self.URL, {'days': 7}, **self.auth).json()
+        s = d['summary']
+        # Today: the admin's own sign-in in setUp and A's two -> 2 people, 3 sign-ins.
+        self.assertEqual((s['today_people'], s['today_logins']), (2, 3))
+        self.assertEqual(s['week_people'], 3)
+        self.assertEqual(s['ever_people'], 3)
+        self.assertEqual(len(d['daily']), 7)
+        self.assertEqual(d['daily'][0]['people'], 2)
+        self.assertEqual(d['daily'][1], {'date': (timezone.localdate() - timedelta(days=1)).isoformat(),
+                                         'people': 1, 'logins': 1})
+        names = {p['name']: p['logins'] for p in d['day']['people']}
+        self.assertEqual(names, {'Anshul Antil': 1, 'Aa': 2})
