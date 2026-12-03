@@ -483,6 +483,37 @@ stored as-is. `original_name` keeps the name of the file that was sent.
 Documents filed before this change: `manage.py convert_policies_to_pdf`
 (`--dry-run` first).
 
+## CTC Calculator (`ctc/`) — Gross decides ESI, so anything moving Gross matters
+
+Gift Reimbursement is answered Yes / No per candidate (`columns.GIFT_COLUMN`),
+for cadres D, C and M at **any** CTC — not only above the Rs 12 lakh the other
+reimbursements need. **Blank means Yes**, so a sheet filled in before the
+column existed produces exactly the figures it did before.
+
+Answering No does not reduce the package: the Rs 1,250 a month stays in the
+salary and lands in Special Allowance. Basic is set from the CTC, so Basic
+does not move and **Employer PF does not change** — it is 12% of Basic.
+
+**But Special Allowance is part of Gross Salary, and ESI is decided on gross.**
+So declining the gift raises gross by Rs 1,250 a month, and in a band of
+roughly **Rs 3.06–3.29 lakh CTC** that carries a candidate over the Rs 21,000
+ESI limit: they come off ESI and onto Mediclaim purely by answering No.
+Measured on the live settings (ESI limit 21,000, PF ceiling 25,000).
+
+That arithmetic is correct and it is nobody's intention, so:
+
+- The money is **left alone**. Whether losing ESI cover is an acceptable
+  trade is a P & C policy question, not something this function should decide.
+  **P & C have not been asked yet.**
+- It is **never silent**. `calculate()` emits a note naming the lost ESI and
+  saying that keeping the gift would have kept it. Two tests pin this — one
+  that the note appears inside the band, one that it does *not* appear well
+  clear of the limit on either side, because a warning on every offer is a
+  warning nobody reads.
+
+Anything else added to Gross Earnings needs the same thought: check what it
+does at the ESI limit before assuming it only adds a row.
+
 ## Medical Insurance (`insurance/`) — we are the partner, not the portal
 
 The insurer's "SSO Auto Login — Partner Integration Guide v1.0" describes

@@ -278,10 +278,11 @@ def calculate(*, ctc_annual, cadre, grade, category, department='', designation=
     # it is not paid, and its money stays in the salary -- Basic is set from
     # the CTC, so the whole amount lands in Special Allowance, the same as a
     # reimbursement that was not picked.
+    gift_declined = 0
     if gift_m and (options or {}).get('gift') is False:
         notes.append(f'Gift Reimbursement not opted: its Rs {_inr(gift_m)} a month '
                      '(Rs ' + _inr(gift_m * 12) + ' a year) is in Special Allowance instead.')
-        gift_m = 0
+        gift_declined, gift_m = gift_m, 0
     F = _r((ctc_annual - vpp_annual - gift_m * 12) / 12)
     if F <= 0:
         return {'error': 'CTC is too low to cover VPP and the gift reimbursement.'}
@@ -308,6 +309,21 @@ def calculate(*, ctc_annual, cadre, grade, category, department='', designation=
                      f'Gross Salary sits right at the Rs {_inr(s.esi_bonus_gross_limit)} ESI limit, '
                      'where the rule jumps: Mediclaim was applied because the salary with Mediclaim '
                      'is over the limit.')
+
+    # Declining the gift is not only a question about a gift. The money moves
+    # into Special Allowance, which IS part of Gross Salary, and ESI is decided
+    # on gross -- so a candidate sitting just under the Rs 21,000 limit is
+    # moved off ESI and onto Mediclaim by answering No. That is arithmetically
+    # right and it is nobody's intention: on the real figures it is a band of
+    # roughly Rs 3.06-3.29 lakh CTC. The money is left alone -- whether the
+    # trade is acceptable is P & C's call, not this function's -- but it is
+    # never allowed to happen silently.
+    if gift_declined and not esi and gross - gift_declined <= s.esi_bonus_gross_limit:
+        notes.append(
+            f'Declining the Gift Reimbursement took this salary off ESI: the extra '
+            f'Rs {_inr(gift_declined)} a month puts Gross Salary at Rs {_inr(gross)}, over the '
+            f'Rs {_inr(s.esi_bonus_gross_limit)} ESI limit, so Mediclaim applies instead. '
+            'Keeping the gift would have kept ESI. Confirm with P & C before issuing this offer.')
 
     # -- Special Allowance: what Gross leaves after Basic, HRA and CEA ------
     def balance():

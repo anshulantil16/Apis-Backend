@@ -370,6 +370,38 @@ class Calculator(TestCase):
         self.assertEqual(self.calc(options={'gift': True})['otherPayments'][1]['monthly'], 1250)
         self.assertEqual(self.calc(options={})['otherPayments'][1]['monthly'], 1250)
 
+    def esi_of(self, b):
+        return next(d['monthly'] for d in b['benefits'] if 'ESI' in d['label'])
+
+    def test_declining_the_gift_can_cost_ESI_and_says_so(self):
+        """The one case where answering No is not only about a gift.
+
+        Special Allowance is part of Gross Salary and ESI is decided on gross,
+        so just under the Rs 21,000 limit the extra Rs 1,250 moves the person
+        off ESI and onto Mediclaim. The arithmetic is right; a silent one is
+        not, because somebody loses ESI cover without it appearing anywhere.
+        """
+        ctc = 310000                                   # inside the flip band
+        yes, no = self.calc(ctc_annual=ctc), self.calc(ctc_annual=ctc, options={'gift': False})
+        self.assertGreater(self.esi_of(yes), 0, 'with the gift this salary is an ESI one')
+        self.assertEqual(self.esi_of(no), 0, 'without it, gross is over the limit')
+        self.assertGreater(no['grossSalary'], self.s.esi_bonus_gross_limit)
+        self.assertLessEqual(yes['grossSalary'], self.s.esi_bonus_gross_limit)
+        note = [n for n in no['notes'] if 'took this salary off ESI' in n]
+        self.assertEqual(len(note), 1, f'the ESI loss must be stated once: {no["notes"]}')
+        self.assertIn('Keeping the gift would have kept ESI', note[0])
+
+    def test_no_ESI_note_when_the_gift_was_not_what_decided_it(self):
+        """Well clear of the limit on either side: nothing to warn about, and
+        a warning on every high-CTC offer would train people to ignore it."""
+        for ctc in (1200000, 1800000):                 # far above: Mediclaim either way
+            b = self.calc(ctc_annual=ctc, options={'gift': False})
+            self.assertEqual(self.esi_of(b), 0)
+            self.assertFalse([n for n in b['notes'] if 'off ESI' in n], b['notes'])
+        low = self.calc(ctc_annual=250000, options={'gift': False})   # far below: ESI either way
+        self.assertGreater(self.esi_of(low), 0)
+        self.assertFalse([n for n in low['notes'] if 'off ESI' in n], low['notes'])
+
     def test_vpp_and_gift_come_off_the_top(self):
         b = self.calc()
         vpp, gift = b['otherPayments']
