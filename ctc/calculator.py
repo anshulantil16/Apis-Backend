@@ -274,6 +274,14 @@ def calculate(*, ctc_annual, cadre, grade, category, department='', designation=
         notes.append(vpp_rule)
     vpp_annual = _r(ctc_annual * pct / 100)
     gift_m = rules.GIFT_MONTHLY[cadre]
+    # Gift Reimbursement answered No on the template (columns.GIFT_COLUMN):
+    # it is not paid, and its money stays in the salary -- Basic is set from
+    # the CTC, so the whole amount lands in Special Allowance, the same as a
+    # reimbursement that was not picked.
+    if gift_m and (options or {}).get('gift') is False:
+        notes.append(f'Gift Reimbursement not opted: its Rs {_inr(gift_m)} a month '
+                     '(Rs ' + _inr(gift_m * 12) + ' a year) is in Special Allowance instead.')
+        gift_m = 0
     F = _r((ctc_annual - vpp_annual - gift_m * 12) / 12)
     if F <= 0:
         return {'error': 'CTC is too low to cover VPP and the gift reimbursement.'}
@@ -324,7 +332,8 @@ def calculate(*, ctc_annual, cadre, grade, category, department='', designation=
     #    each only if it fits in full ---------------------------------------
     eligible = cadre in OPTION_CADRES and ctc_annual > rules.REIMBURSEMENT_MIN_CTC
     picked = (options or {}) if eligible else {}
-    if options and any(options.values()) and not eligible:
+    # The gift is answered on its own (above), at any CTC: not one of these.
+    if options and any(v for k, v in options.items() if k != 'gift') and not eligible:
         notes.append('LTA and reimbursements apply only to cadres D, C and M with a CTC above '
                      f'Rs {_inr(rules.REIMBURSEMENT_MIN_CTC)}.')
     car_lease = picked.get('car') is True               # as per the car lease policy
@@ -388,7 +397,11 @@ def calculate(*, ctc_annual, cadre, grade, category, department='', designation=
     other = [
         {'label': 'Variable / Performance Pay', 'monthly': _r(vpp_annual / 12), 'annual': vpp_annual,
          'note': f'{pct}% of CTC ({vpp_rule}), paid quarterly' if pct else 'Not applicable'},
-        {'label': 'Gift Reimbursement', 'monthly': gift_m, 'annual': gift_m * 12, 'note': 'Paid quarterly' if gift_m else 'Not applicable'},
+        {'label': 'Gift Reimbursement', 'monthly': gift_m, 'annual': gift_m * 12,
+         'note': ('Paid quarterly' if gift_m
+                  else 'Not opted - in Special Allowance'
+                  if rules.GIFT_MONTHLY[cadre] and (options or {}).get('gift') is False
+                  else 'Not applicable')},
     ]
     # Rounding each month to whole rupees leaves the year a few rupees off
     # the uploaded CTC (monthly x 12 vs the exact figure). Put the difference

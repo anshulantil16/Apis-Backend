@@ -16,14 +16,15 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from .columns import CHOICES, COLUMNS, DEPARTMENTS, OPTION_COLUMNS, SALES_DEPARTMENTS, TAX_REGIMES
+from .columns import (CHOICES, COLUMNS, DEPARTMENTS, GIFT_COLUMN, OPTION_COLUMNS, SALES_DEPARTMENTS,
+                      TAX_REGIMES)
 from .rules import MIN_WAGES, REIMBURSEMENT_MIN_CTC, REIMBURSEMENTS, SALES_DESIGNATIONS
 
 SHEET_NAME = 'Candidates'
 
 EXAMPLE = ['Rahul Sharma', 'Sales', 'GENERAL TRADE', 'M', 'M1', 'Area Sales Manager', 2,
            'Delhi', 1500000, 'New Regime', 'Yes', 'Yes', 'Yes', 'No', 'No', 'Yes', 'No', 'No',
-           'No']
+           'No', 'Yes']
 
 HEADER_FILL = PatternFill('solid', fgColor='F59E0B')     # APIS amber
 REQUIRED_FILL = PatternFill('solid', fgColor='D97706')
@@ -121,6 +122,28 @@ def _option_columns(ws, lists):
     ws.add_data_validation(dv)
     ws.conditional_formatting.add(f'{a}2:{b}2001', FormulaRule(formula=[off], fill=DISABLED_FILL))
 
+    # Gift Reimbursement: its own Yes / No after the Gross Earnings columns.
+    # D, C and M at ANY CTC (not only above Rs 12 lakh), so it is greyed out
+    # only for cadres O and W. Blank means Yes.
+    gi = last + 1
+    g = get_column_letter(gi)
+    cell = ws.cell(row=1, column=gi, value=GIFT_COLUMN[0])
+    cell.font = HEADER_FONT
+    cell.fill = OPTION_FILL
+    cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+    cell.comment = Comment(
+        'Gift Reimbursement - Yes or No. Blank means Yes.\n\nYes: Rs 1,250 a month (Rs 15,000 a year), '
+        'paid quarterly, as always.\n\nNo: not paid - the Rs 1,250 a month goes to Special Allowance '
+        'instead.\n\nOnly for cadres D, C and M (any CTC) - greyed out for O and W.', 'APIS Intranet')
+    ws.column_dimensions[g].width = OPTION_WIDTH
+    gift_off = f'OR({own(cadre)}="O",{own(cadre)}="W")'
+    gv = DataValidation(type='list', formula1=f'IF({gift_off},Lists!$C$1,Lists!$B$1:$B$2)',
+                        allow_blank=True, showErrorMessage=True, errorTitle='Gift Reimbursement',
+                        error='Pick Yes or No. Only for cadres D, C and M - otherwise leave it blank.')
+    gv.add(f'{g}2:{g}2001')
+    ws.add_data_validation(gv)
+    ws.conditional_formatting.add(f'{g}2:{g}2001', FormulaRule(formula=[gift_off], fill=DISABLED_FILL))
+
     rv = DataValidation(type='list',
                         formula1=f'IF({small},Lists!$C$1,Lists!$D$1:$D${len(TAX_REGIMES)})',
                         allow_blank=True, showErrorMessage=True, errorTitle='Tax Regime',
@@ -174,7 +197,8 @@ def build_template() -> bytes:
     ex.cell(row=1, column=1, value='How a filled-in row looks. This sheet is never uploaded — '
                                    'type your candidates on the "Candidates" sheet.').font = Font(italic=True, color='64748B')
     headings = [(h, w, HEADER_FILL) for h, _f, w, *_ in COLUMNS] + \
-               [(h, OPTION_WIDTH, OPTION_FILL) for h, *_ in OPTION_COLUMNS]
+               [(h, OPTION_WIDTH, OPTION_FILL) for h, *_ in OPTION_COLUMNS] + \
+               [(GIFT_COLUMN[0], OPTION_WIDTH, OPTION_FILL)]
     for i, (heading, width, fill) in enumerate(headings, start=1):
         h = ex.cell(row=3, column=i, value=heading)
         h.font = HEADER_FONT
