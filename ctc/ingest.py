@@ -16,7 +16,7 @@ from openpyxl import load_workbook
 
 from .calculator import normalise_cadre, normalise_category, sales_department
 from .rules import REIMBURSEMENT_MIN_CTC
-from .columns import (COLUMNS, DEPARTMENTS, MAX_CTC, MAX_LENGTH, NO, NOT_ANSWERED, OPTION_CADRES,
+from .columns import (COLUMNS, DEPARTMENTS, GIFT_COLUMN, MAX_CTC, MAX_LENGTH, NO, NOT_ANSWERED, OPTION_CADRES,
                       OPTION_COLUMNS, OPTIONAL_FIELDS, TAX_REGIMES, YES)
 from .template import SHEET_NAME
 
@@ -80,7 +80,7 @@ def parse(fileobj):
                 position[field] = i
         options = {}                                     # the optional Gross Earnings columns
         for i, h in enumerate(header):
-            for heading, key, _blank in OPTION_COLUMNS:
+            for heading, key, _blank in OPTION_COLUMNS + [(*GIFT_COLUMN, True)]:
                 if _key(h) == _key(heading) and key not in options:
                     options[key] = i
         missing = [heading for heading, field, *_ in COLUMNS
@@ -179,6 +179,15 @@ def parse(fileobj):
                         errors.append(f'Row {n}: {heading} "{picked[key]}" should be Yes or No.')
             if row['ctc'] is not None and row['ctc'] <= REIMBURSEMENT_MIN_CTC:
                 row['tax_regime'], row['gross_earnings'] = '', {}   # greyed out: ignored
+            # Gift Reimbursement: D, C and M at any CTC. Only a No is kept --
+            # blank (or Yes) is the gift as always.
+            if row['cadre'] in OPTION_CADRES:
+                heading, key = GIFT_COLUMN
+                answer = picked.get(key, '').lower()
+                if answer in NO:
+                    row['gross_earnings'][key] = False
+                elif answer not in YES and answer not in NOT_ANSWERED:
+                    errors.append(f'Row {n}: {heading} "{picked[key]}" should be Yes or No.')
             rows.append({'row_number': n, **row})
         return rows, errors
     finally:

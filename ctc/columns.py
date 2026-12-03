@@ -67,6 +67,14 @@ OPTION_COLUMNS = [
     ('Car Lease / Company Car Benefit', 'car', False),
 ]
 OPTION_CADRES = {'D', 'C', 'M'}          # the cadres these apply to
+
+# Gift Reimbursement, Yes / No - its own column, after the ones above,
+# because it is not one of them: cadres D, C and M get Rs 1,250 a month at
+# ANY CTC (rules.GIFT_MONTHLY), not only above Rs 12 lakh. Blank means Yes,
+# so a sheet filled in before this column existed comes out exactly as
+# before. No: the Rs 1,250 a month goes to Special Allowance instead.
+# Greyed out, and ignored, for cadres O and W, who get no gift.
+GIFT_COLUMN = ('Gift Reimbursement', 'gift')
 YES = {'yes', 'y', 'true', '1'}
 NO = {'no', 'n', 'false', '0'}
 NOT_ANSWERED = {'', 'na', 'n/a', '-', 'not applicable'}

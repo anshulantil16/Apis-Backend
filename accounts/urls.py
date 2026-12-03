@@ -2,7 +2,7 @@ from django.urls import path
 
 from .views_moderation import AdminActivityView, AdminModerationView
 from .views_tree import TreeProfileDetailView, TreeProfileListView
-from .views import (AdminBulkAccessView, AdminHrmsPreviewView, AdminSessionsView, AdminSyncView,
+from .views import (AdminBulkAccessView, AdminHrmsPreviewView, AdminLoginStatsView, AdminSessionsView, AdminSyncView,
                     CelebrationsView, TickerView, WishesView, WishesSeenView,
                     AdminUserDetailView, AdminUsersView,
                     LogoutView, MeView, MyProfileView, WelcomedView, RequestOTPView, VerifyOTPView)
@@ -36,6 +36,8 @@ urlpatterns = [
     path('portal/admin/hrms-preview/',           AdminHrmsPreviewView.as_view()),
     path('portal/admin/sessions/',               AdminSessionsView.as_view()),
     path('portal/admin/sessions/<int:session_id>/', AdminSessionsView.as_view()),
+    # The Sign-ins tool (superadmin, or anyone granted it).
+    path('portal/sign-ins/',                     AdminLoginStatsView.as_view()),
 
     # Dashboard content: the approval queue and the audit trail.
     path('portal/admin/moderation/', AdminModerationView.as_view()),

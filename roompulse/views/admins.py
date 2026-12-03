@@ -14,8 +14,27 @@ class AdminRosterView(APIView):
         admins = AdminUser.objects.all()
         return Response({'results': [{
             'id': a.id, 'email': a.email, 'name': a.name, 'scope': a.scope,
+            'location': a.location,
             'added_by': a.added_by, 'created_at': a.created_at.isoformat(),
         } for a in admins], 'count': admins.count()})
+
+    def patch(self, request):
+        """Set where one person handles requests from: {id, location:
+        'ho' | 'plant' | ''}. The IT ticket and admin request forms offer
+        only the people for the place the request is from."""
+        if (err := require_role(request, 'super_admin')):
+            return err
+        location = str(request.data.get('location') or '').strip().lower()
+        if location not in {c[0] for c in AdminUser.LOCATION_CHOICES}:
+            return Response({'error': 'Choose HO, Plant or Not set.'}, status=400)
+        try:
+            obj = AdminUser.objects.get(id=request.data.get('id'))
+        except (AdminUser.DoesNotExist, TypeError, ValueError):
+            return Response({'error': 'Admin not found.'}, status=404)
+        obj.location = location
+        obj.save(update_fields=['location'])
+        label = dict(AdminUser.LOCATION_CHOICES)[location]
+        return Response({'message': f'{obj.name or obj.email}: {label}.', 'location': location})
 
     def post(self, request):
         if (err := require_role(request, 'super_admin')):

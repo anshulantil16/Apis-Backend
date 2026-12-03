@@ -56,6 +56,9 @@ class AppKey(models.TextChoices):
     CHAT           = 'chat',           'Messages'
     INSURANCE      = 'insurance',      'Medical Insurance'
     ATTENDANCE     = 'attendance',     'Attendance'
+    # Who signs in to the intranet, day by day. A superadmin always has it;
+    # anyone else only when granted (accounts/views.py AdminLoginStatsView).
+    SIGN_INS       = 'sign-ins',       'Sign-ins'
 
 
 # What a brand-new employee can open before anyone grants them more. The

@@ -1013,3 +1013,75 @@ class AdminSessionsView(_AdminView):
         x.revoked_at = timezone.now()
         x.save(update_fields=['revoked_at'])
         return Response({'message': 'Session ended.'})
+
+
+class AdminLoginStatsView(PortalAPIView):
+    """How many people sign in to the intranet: today, this week, this month,
+    and day by day. The "Sign-ins" tool: a superadmin always, anyone else
+    only if granted AppKey.SIGN_INS in the Admin Console.
+
+      GET /api/accounts/portal/sign-ins/?days=30&date=YYYY-MM-DD
+
+    Counted from PortalSession: every successful sign-in opens exactly one
+    session row, and rows are never deleted, so the history goes back to the
+    first sign-in. Days are India days (IST). "People" counts each person
+    once however many times they signed in; "sign-ins" counts every one.
+    `date` picks the day whose list of names is returned (default today).
+    """
+
+    def get(self, request):
+        from .auth import require_app
+        _, err = require_app(request, AppKey.SIGN_INS)
+        if err:
+            return err
+        from django.db.models import Count, Max, Min
+        from django.db.models.functions import TruncDate
+
+        try:
+            days = min(max(int(request.query_params.get('days', 30)), 1), 366)
+        except (TypeError, ValueError):
+            days = 30
+        today = timezone.localdate()
+        start = today - timedelta(days=days - 1)
+
+        rows = PortalSession.objects.annotate(day=TruncDate('created_at', tzinfo=IST))
+
+        def people_since(d):
+            return rows.filter(day__gte=d).values('user').distinct().count()
+
+        per_day = {r['day']: r for r in (rows.filter(day__gte=start).values('day')
+                                         .annotate(logins=Count('id'), people=Count('user', distinct=True)))}
+        daily = []
+        for i in range(days):
+            d = today - timedelta(days=i)
+            r = per_day.get(d)
+            daily.append({'date': d.isoformat(), 'people': r['people'] if r else 0,
+                          'logins': r['logins'] if r else 0})
+
+        try:
+            pick = date.fromisoformat(request.query_params.get('date') or today.isoformat())
+        except ValueError:
+            pick = today
+        on_day = (rows.filter(day=pick).values('user__name', 'user__email', 'user__department')
+                  .annotate(logins=Count('id'), first=Min('created_at'), last=Max('created_at'))
+                  .order_by('first'))
+
+        return Response({
+            'summary': {
+                'today_people': people_since(today),
+                'today_logins': rows.filter(day=today).count(),
+                'week_people': people_since(today - timedelta(days=6)),
+                'month_people': people_since(today - timedelta(days=29)),
+                'ever_people': PortalSession.objects.values('user').distinct().count(),
+                'total_people': PortalUser.objects.filter(is_active=True).count(),
+            },
+            'daily': daily,
+            'day': {
+                'date': pick.isoformat(),
+                'people': [{
+                    'name': r['user__name'], 'email': r['user__email'],
+                    'department': r['user__department'], 'logins': r['logins'],
+                    'first': local_str(r['first'], '%I:%M %p'), 'last': local_str(r['last'], '%I:%M %p'),
+                } for r in on_day],
+            },
+        })

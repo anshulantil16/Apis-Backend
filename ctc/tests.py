@@ -7,7 +7,7 @@ from openpyxl import Workbook, load_workbook
 from accounts.models import AppKey, PortalSession, PortalUser
 
 from .calculator import calculate, state_for, vpp_percent
-from .columns import COLUMNS, DEPARTMENTS, OPTION_COLUMNS
+from .columns import COLUMNS, DEPARTMENTS, GIFT_COLUMN, OPTION_COLUMNS
 from .models import CtcCandidate, CtcSettings, CtcUpload
 
 BASE = '/api/ctc'
@@ -67,7 +67,7 @@ class CtcUploads(TestCase):
         r = self.client.get(f'{BASE}/template/', **self._auth(self.alice))
         self.assertEqual(r.status_code, 200)
         ws = load_workbook(io.BytesIO(r.content)).worksheets[0]
-        self.assertEqual([c.value for c in ws[1]], HEADINGS + OPTION_HEADINGS)
+        self.assertEqual([c.value for c in ws[1]], HEADINGS + OPTION_HEADINGS + [GIFT_COLUMN[0]])
         self.assertEqual(ws.max_row, 1, 'the upload sheet must hold nothing but headings')
         lists = [dv.formula1 for dv in ws.data_validations.dataValidation]
         self.assertIn('"Sales,HO,Plant"', lists)
@@ -111,6 +111,25 @@ class CtcUploads(TestCase):
         r = self._upload(self.alice, _xlsx([bad], headings=heads))
         self.assertEqual(r.status_code, 400)
         self.assertIn('Meal Voucher Reimbursement "maybe" should be Yes or No', str(r.json()))
+
+    def test_gift_reimbursement_no_is_kept_at_any_ctc_and_blank_means_yes(self):
+        heads = HEADINGS + OPTION_HEADINGS + [GIFT_COLUMN[0]]
+        nine = [''] * 9
+        small_no = _row(candidate_name='Sita', ctc=1000000) + nine + ['No']      # up to 12 lakh: still asked
+        big_yes = _row(candidate_name='Amit', ctc=1500000) + nine + ['Yes']
+        blank = _row(candidate_name='Neha', ctc=1500000) + nine + ['']
+        w_no = _row(candidate_name='Ravi', grade='W2', cadre='W', ctc=300000) + nine + ['No']
+        r = self._upload(self.alice, _xlsx([small_no, big_yes, blank, w_no], headings=heads))
+        self.assertEqual(r.status_code, 201, r.content)
+        got = {c.candidate_name: c.gross_earnings for c in CtcCandidate.objects.all()}
+        self.assertEqual(got['Sita'], {'gift': False})
+        self.assertEqual(got['Amit'], {})              # Yes and blank are the gift as always
+        self.assertEqual(got['Neha'], {})
+        self.assertEqual(got['Ravi'], {})              # W: no gift to opt out of
+        bad = _row(ctc=1500000) + nine + ['maybe']
+        r = self._upload(self.alice, _xlsx([bad], headings=heads))
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('Gift Reimbursement "maybe" should be Yes or No', str(r.json()))
 
     def test_everything_needs_sign_in(self):
         for url in ('template/', 'uploads/', 'settings/', 'candidates/1/breakdown/', 'candidates/1/pdf/'):
@@ -334,6 +353,54 @@ class Calculator(TestCase):
         self.assertEqual(b['totalCtcAnnual'], 1400000)
         w = self.calc(ctc_annual=180000, cadre='W', grade='W2', category='Plant', work_location='Rajasthan')
         self.assertAlmostEqual(w['earnings'][1]['monthly'], w['earnings'][0]['monthly'] * 0.2, delta=1)
+
+    def test_gift_not_opted_goes_to_special_allowance(self):
+        """Gift Reimbursement answered No: not paid, and its Rs 1,250 a month
+        is in Special Allowance instead - at any CTC, the total unchanged."""
+        for ctc in (1200000, 1800000):                     # at and above Rs 12 lakh
+            yes = self.calc(ctc_annual=ctc)
+            no = self.calc(ctc_annual=ctc, options={'gift': False})
+            self.assertEqual(no['otherPayments'][1]['monthly'], 0)
+            self.assertEqual(no['otherPayments'][1]['note'], 'Not opted - in Special Allowance')
+            self.assertEqual(no['earnings'][4]['monthly'] - yes['earnings'][4]['monthly'], 1250)
+            self.assertEqual(no['earnings'][0]['monthly'], yes['earnings'][0]['monthly'])   # Basic same
+            self.assertEqual(no['totalCtcAnnual'], yes['totalCtcAnnual'])
+            self.assertTrue(any('Gift Reimbursement not opted' in n for n in no['notes']))
+        # Blank / Yes: the gift as always.
+        self.assertEqual(self.calc(options={'gift': True})['otherPayments'][1]['monthly'], 1250)
+        self.assertEqual(self.calc(options={})['otherPayments'][1]['monthly'], 1250)
+
+    def esi_of(self, b):
+        return next(d['monthly'] for d in b['benefits'] if 'ESI' in d['label'])
+
+    def test_declining_the_gift_can_cost_ESI_and_says_so(self):
+        """The one case where answering No is not only about a gift.
+
+        Special Allowance is part of Gross Salary and ESI is decided on gross,
+        so just under the Rs 21,000 limit the extra Rs 1,250 moves the person
+        off ESI and onto Mediclaim. The arithmetic is right; a silent one is
+        not, because somebody loses ESI cover without it appearing anywhere.
+        """
+        ctc = 310000                                   # inside the flip band
+        yes, no = self.calc(ctc_annual=ctc), self.calc(ctc_annual=ctc, options={'gift': False})
+        self.assertGreater(self.esi_of(yes), 0, 'with the gift this salary is an ESI one')
+        self.assertEqual(self.esi_of(no), 0, 'without it, gross is over the limit')
+        self.assertGreater(no['grossSalary'], self.s.esi_bonus_gross_limit)
+        self.assertLessEqual(yes['grossSalary'], self.s.esi_bonus_gross_limit)
+        note = [n for n in no['notes'] if 'took this salary off ESI' in n]
+        self.assertEqual(len(note), 1, f'the ESI loss must be stated once: {no["notes"]}')
+        self.assertIn('Keeping the gift would have kept ESI', note[0])
+
+    def test_no_ESI_note_when_the_gift_was_not_what_decided_it(self):
+        """Well clear of the limit on either side: nothing to warn about, and
+        a warning on every high-CTC offer would train people to ignore it."""
+        for ctc in (1200000, 1800000):                 # far above: Mediclaim either way
+            b = self.calc(ctc_annual=ctc, options={'gift': False})
+            self.assertEqual(self.esi_of(b), 0)
+            self.assertFalse([n for n in b['notes'] if 'off ESI' in n], b['notes'])
+        low = self.calc(ctc_annual=250000, options={'gift': False})   # far below: ESI either way
+        self.assertGreater(self.esi_of(low), 0)
+        self.assertFalse([n for n in low['notes'] if 'off ESI' in n], low['notes'])
 
     def test_vpp_and_gift_come_off_the_top(self):
         b = self.calc()

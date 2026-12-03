@@ -5,6 +5,7 @@ from .assistant import (AssistantLogoutView, AssistantMyRequestsView, AssistantR
 from .attachments import AttachmentView
 from .views.desk_staff import DeskStaffView, WhoAmIView
 from .views.my_tasks import MyTasksView
+from .notices import NoticeListView, NoticeReadView
 from .views import (
     RoomPulseLoginView, RoomListView, RoomDetailView,
     BookingListView, BookingActionView, RoomCalendarView,
@@ -48,6 +49,9 @@ urlpatterns = [
     path('me/', WhoAmIView.as_view()),
     # The other half of 'My Requests': what has been given to me.
     path('my-tasks/', MyTasksView.as_view()),
+    # The bell, top-right of the tool: cancellations that concern you.
+    path('notices/', NoticeListView.as_view()),
+    path('notices/read/', NoticeReadView.as_view()),
     path('admins/', AdminRosterView.as_view()),
     path('admins/role/', AdminRoleView.as_view()),
 
