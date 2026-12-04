@@ -6,6 +6,7 @@ from .attachments import AttachmentView
 from .views.desk_staff import DeskStaffView, WhoAmIView
 from .views.my_tasks import MyTasksView
 from .notices import NoticeListView, NoticeReadView
+from .overdue import OverdueListView
 from .views import (
     RoomPulseLoginView, RoomListView, RoomDetailView,
     BookingListView, BookingActionView, RoomCalendarView,
@@ -52,6 +53,7 @@ urlpatterns = [
     # The bell, top-right of the tool: cancellations that concern you.
     path('notices/', NoticeListView.as_view()),
     path('notices/read/', NoticeReadView.as_view()),
+    path('overdue/', OverdueListView.as_view()),
     path('admins/', AdminRosterView.as_view()),
     path('admins/role/', AdminRoleView.as_view()),
 
