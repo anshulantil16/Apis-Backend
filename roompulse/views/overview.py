@@ -20,6 +20,7 @@ from rest_framework.response import Response
 from ..models import (AdminUser, BookingRequest, Employee, ResourceRequest,
                       Room, SupportTicket, TicketEvent)
 from ..status import expire_stale_bookings, room_status
+from .. import overdue
 from .perms import require_role
 
 # A request nobody has answered for this long is not "in the queue", it is
@@ -119,6 +120,10 @@ class OverviewView(APIView):
         if stale_total:
             problems.append(f'{stale_total} request(s) have been waiting more than '
                             f'{STALE_DAYS} days.')
+        # An escalation rung that resolves to nobody, or to two people, tells
+        # nobody at all. Said here because this is the screen that exists for
+        # a setup that is quietly broken; fixing it is an HRMS spelling fix.
+        problems.extend(overdue.escalation_problems())
 
         # ── who did what, lately ─────────────────────────────────────────
         #
