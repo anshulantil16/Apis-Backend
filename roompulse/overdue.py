@@ -34,7 +34,9 @@ from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import BookingRequest, ResourceRequest, SupportTicket
+from accounts.models import PortalUser
+
+from .models import AdminUser, BookingRequest, ResourceRequest, SupportTicket
 from .notice_store import NOUN, what
 from .people import name_map
 from .views.perms import actor_role, require_signed_in
@@ -86,9 +88,85 @@ def _words(name):
 
 def same_person(name, wanted):
     """A directory name is the wanted one if it has all of its words:
-    "Devender Kumar" matches "Devender Kumar" and "Devender Kumar Singh"."""
+    "Devender Kumar" matches "Devender Kumar" and "Devender Kumar Singh".
+
+    Deliberately tolerant, because HRMS carries middle names the roster above
+    does not. That tolerance is also why it can match TWO people, so it is
+    never the last word on who may see a request -- `owner_of()` is.
+    """
     have, want = set(_words(name)), _words(wanted)
     return bool(want) and all(w in have for w in want)
+
+
+def desk_people():
+    """-> {name: {emails}} for everyone who could hold or oversee a desk.
+
+    The roster the super admin sets (`AdminUser`) and the company directory
+    (`PortalUser`), because a name is spelt differently in the two and the
+    same person must not count twice. Emails are the identity, which is the
+    whole point: one person, one address, however their name is written.
+    """
+    people = {}
+    for model in (AdminUser, PortalUser):
+        for name, email in model.objects.values_list('name', 'email'):
+            if name and email:
+                people.setdefault(name, set()).add(email.strip().lower())
+    return people
+
+
+def owner_email(wanted, people=None):
+    """The ONE address that answers to `wanted`, or '' for nobody.
+
+    '' when the name matches nobody, and -- the point of this function --
+    also when it matches two different people. `same_person` is a subset
+    test, so the roster's "Praveen Sharma" matches both "PRAVEEN SHARMA" and
+    "Praveen Kumar Sharma", who are two real people in the live directory.
+    Picking either would show one of them the other's overdue requests, and a
+    wrong name match does not look wrong from the outside.
+
+    So this fails CLOSED, and it answers an ADDRESS rather than a name: who
+    may read a request is then an exact comparison, never a spelling. The
+    ambiguity is reported on the Super Admin overview
+    (`escalation_problems`), where somebody can act on it, so failing closed
+    is visible rather than silent.
+    """
+    hits = set()
+    for name, emails in (desk_people() if people is None else people).items():
+        if same_person(name, wanted):
+            hits |= emails
+    return hits.pop() if len(hits) == 1 else ''
+
+
+def escalation_problems():
+    """Configured escalation names that cannot do their job, in plain words.
+
+    Read by the Super Admin overview. An escalation nobody receives is worth
+    saying out loud: the request simply sits there and the person who should
+    have been told never learns it exists.
+    """
+    people = desk_people()
+    said, out = set(), []
+    for (desk, location), pairs in sorted(ESCALATION.items()):
+        where = 'HO' if location == 'ho' else 'Plant'
+        for has_it, boss in pairs:
+            for who, role in ((has_it, f'handles {desk.upper()} requests at {where}'),
+                              (boss, f'is told about overdue {desk.upper()} requests at {where}')):
+                if who in said:
+                    continue
+                hits = {e for name, emails in people.items()
+                        if same_person(name, who) for e in emails}
+                if not hits:
+                    said.add(who)
+                    out.append(f'"{who}", who {role}, is not in the directory or the Help Desk '
+                               'roster, so nothing is escalated to or from them. Check the '
+                               'spelling in HRMS.')
+                elif len(hits) > 1:
+                    said.add(who)
+                    out.append(f'"{who}", who {role}, matches {len(hits)} different people '
+                               f'({", ".join(sorted(hits))}), so nothing is escalated to or '
+                               'from them — one rung cannot be two people. Correct the name in '
+                               'HRMS, or set the roster so only one of them holds that desk.')
+    return out
 
 
 def open_requests():
@@ -103,22 +181,40 @@ def open_requests():
                                              status__in=('pending', 'approved', 'in_progress')))
 
 
-def overdue(viewer_name, now=None):
-    """The overdue requests this person is the one to be told about."""
-    if not viewer_name:
+def overdue(viewer_email, now=None):
+    """The overdue requests this person is the one to be told about.
+
+    Identified by address, taken from the Help Desk session -- never by name,
+    because two people in the directory can answer to one name and only one
+    of them is owed the request.
+    """
+    viewer_email = (viewer_email or '').strip().lower()
+    if not viewer_email:
         return []
     now = now or timezone.now()
     limit = timedelta(days=WORKING_DAYS)
     late = [(k, loc, o) for k, loc, o in open_requests()
             if working_time(o.created_at, now) >= limit]
     names = name_map([o.assigned_to_email for _, _, o in late])
+    # Resolved once, against the roster, and never per row: who may see a
+    # request must not depend on how many rows there happen to be.
+    people = desk_people()
+    owners = {}
     rows = []
     for kind, location, obj in late:
         handler = names.get((obj.assigned_to_email or '').lower()) or obj.assigned_to_name or ''
         boss = escalate_to(kind, location, handler)
-        if not boss or not same_person(viewer_name, boss):
+        if not boss:
             continue
-        if handler and same_person(handler, boss):
+        if boss not in owners:
+            owners[boss] = owner_email(boss, people)
+        owner = owners[boss]
+        # No single person answers to that name, so nobody is told -- rather
+        # than two people being, one of whom has no business reading this.
+        # The comparison is on addresses, so it cannot turn on a spelling.
+        if not owner or owner != viewer_email:
+            continue
+        if (obj.assigned_to_email or '').strip().lower() == owner:
             continue                        # it is with them already
         spent = working_time(obj.created_at, now)
         rows.append({
@@ -143,5 +239,4 @@ class OverdueListView(APIView):
         if (err := require_signed_in(request)):
             return err
         _, email = actor_role(request)
-        email = (email or '').strip().lower()
-        return Response({'items': overdue(name_map([email]).get(email, ''))})
+        return Response({'items': overdue(email)})

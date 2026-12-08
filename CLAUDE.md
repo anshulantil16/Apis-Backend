@@ -483,6 +483,41 @@ stored as-is. `original_name` keeps the name of the file that was sent.
 Documents filed before this change: `manage.py convert_policies_to_pdf`
 (`--dry-run` first).
 
+## Help Desk escalation (`roompulse/overdue.py`) — a name is not an identity
+
+Requests not resolved in 2 working days are shown to the person one step
+above whoever is handling them. Nothing is stored; the list is computed per
+request, so an item drops off the moment it is resolved. Working days skip
+**Sundays only** — Saturday is a working day here.
+
+`ESCALATION` is written in terms of people's **names**, because that is how
+the rungs were given to us. `same_person()` matches them loosely on purpose —
+HRMS carries middle names the roster does not, so "Devender Kumar" has to
+match "Devender Kumar Singh".
+
+**That tolerance means one roster name can match two different people, and it
+did.** The live directory holds both `PRAVEEN SHARMA` and `Praveen Kumar
+Sharma`; the roster says "Praveen Sharma" and matched them both, so the wrong
+Praveen was shown every overdue Plant IT ticket and admin request. Measured
+against a 664-row copy of the directory. `Kunal Parewa` matched **nobody**, so
+that rung escalated to no one at all and did it silently.
+
+So two rules, and neither is optional:
+
+- **Who may see a request is decided on an email address, never a name.**
+  `owner_email()` resolves a roster name to exactly one address and returns
+  `''` if it matches nobody **or several**; `overdue()` then compares
+  addresses. A spelling can never widen who reads somebody's request.
+- **It fails closed, and says so.** An ambiguous rung tells nobody, which
+  would be a silent outage, so `escalation_problems()` reports every rung
+  that matches nobody or several — with the addresses — and
+  `views/overview.py` appends it to the Super Admin's problems list. The fix
+  is a spelling correction in HRMS, which is why the message says that.
+
+Anything else keyed on a person's name owes itself the same question: what
+happens when two people answer to it? Goal Setting reached the same
+conclusion from two "Sunil Kumar"s and chose to report rather than guess.
+
 ## CTC Calculator (`ctc/`) — Gross decides ESI, so anything moving Gross matters
 
 Gift Reimbursement is answered Yes / No per candidate (`columns.GIFT_COLUMN`),

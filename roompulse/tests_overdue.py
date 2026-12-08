@@ -9,10 +9,12 @@ from unittest import mock
 from django.test import TestCase
 from django.utils import timezone
 
+from accounts.models import PortalUser
+
 from config.tz import IST
 
 from .models import AdminUser, BookingRequest, ResourceRequest, Room, SupportTicket
-from .overdue import same_person, working_time
+from .overdue import escalation_problems, same_person, working_time
 from .tests import API, EMPLOYEE, auth
 
 PANKAJ = 'pankaj.t@apisindia.com'
@@ -143,3 +145,60 @@ class Overdue(TestCase):
 
     def test_signed_out_is_refused(self):
         self.assertEqual(self.client.get(f'{API}/overdue/').status_code, 401)
+
+    def test_a_second_person_of_the_same_name_is_told_NOTHING(self):
+        """The live directory holds both "PRAVEEN SHARMA" and "Praveen Kumar
+        Sharma" — two people. Names are matched loosely on purpose, to cope
+        with a middle name in HRMS, so the roster's "Praveen Sharma" matches
+        them both. Showing one of them the other's requests is the failure
+        that does not look like one, so an ambiguous rung tells nobody.
+        """
+        other = 'praveen.ks@apisindia.com'
+        PortalUser.objects.create(email=other, employee_code='PK1',
+                                  name='Praveen Kumar Sharma')
+        self.ticket(RAVI, location='plant')
+        self.assertEqual(self.get(other), [], 'the other Praveen must see nothing')
+        self.assertEqual(self.get(PRAVEEN), [],
+                         'and it fails closed: neither of them is guessed at')
+
+    def test_one_person_spelt_two_ways_is_still_one_person(self):
+        """The same safeguard must not fire on one person written twice —
+        roster "Praveen Sharma", directory "PRAVEEN  SHARMA", one address."""
+        PortalUser.objects.create(email=PRAVEEN, employee_code='P1',
+                                  name='PRAVEEN  SHARMA')
+        t = self.ticket(RAVI, location='plant')
+        self.assertEqual(self.get(PRAVEEN), [('ticket', t.id)])
+
+
+class EscalationSetup(TestCase):
+    """A rung nobody answers to is reported, because it fails in silence:
+    the request just sits there and the person who should have been told
+    never learns it exists."""
+
+    def test_a_name_matching_nobody_is_reported(self):
+        said = ' '.join(escalation_problems())
+        self.assertIn('Kunal Parewa', said)
+        self.assertIn('not in the directory or the Help Desk roster', said)
+
+    def test_a_name_matching_two_people_is_reported_with_both(self):
+        AdminUser.objects.create(email='praveen.s@apisindia.com', name='Praveen Sharma',
+                                 scope='admin', location='plant')
+        PortalUser.objects.create(email='praveen.ks@apisindia.com', employee_code='PK1',
+                                  name='Praveen Kumar Sharma')
+        said = [p for p in escalation_problems() if 'Praveen Sharma' in p]
+        self.assertEqual(len(said), 1, escalation_problems())
+        self.assertIn('matches 2 different people', said[0])
+        self.assertIn('praveen.s@apisindia.com', said[0])
+        self.assertIn('praveen.ks@apisindia.com', said[0])
+
+    def test_a_rung_that_resolves_is_not_reported(self):
+        for email, name in (('kunal.p@apisindia.com', 'Kunal Parewa'),
+                            ('devender.k@apisindia.com', 'Devender Kumar')):
+            PortalUser.objects.create(email=email, employee_code=email[:3], name=name)
+        said = ' '.join(escalation_problems())
+        self.assertNotIn('Kunal Parewa', said)
+        self.assertNotIn('Devender Kumar', said)
+
+    def test_it_reaches_the_super_admin_overview(self):
+        self.assertTrue(any('Kunal Parewa' in p for p in escalation_problems()),
+                        'the overview appends these to its problems list')
