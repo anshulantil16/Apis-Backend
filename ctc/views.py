@@ -52,7 +52,20 @@ def _corrected_ctc(c):
     return None
 
 
-def _candidate(c):
+def _take_home(c, settings=None):
+    """Monthly and annual in-hand, worked out exactly as the PDF does, or
+    (None, None) when the row can't be calculated (the PDF says why)."""
+    try:
+        b = _breakdown(c, settings)
+    except Exception:                    # a bad row must not break the list
+        return None, None
+    if b.get('error') or 'takeHome' not in b:
+        return None, None
+    return b['takeHome'], b.get('takeHomeAnnual')
+
+
+def _candidate(c, settings=None):
+    take_home, take_home_annual = _take_home(c, settings)
     return {'id': c.id, 'rowNumber': c.row_number,
             'employeeCode': c.employee_code,
             'dateOfJoining': c.date_of_joining.isoformat() if c.date_of_joining else None,
@@ -61,16 +74,18 @@ def _candidate(c):
             'workLocation': c.work_location, 'numberOfChildren': c.number_of_children,
             'grossEarnings': c.gross_earnings or {}, 'taxRegime': c.tax_regime,
             'ctc': str(c.ctc) if c.ctc is not None else None,
-            'ctcCorrected': _corrected_ctc(c)}
+            'ctcCorrected': _corrected_ctc(c),
+            'takeHome': take_home, 'takeHomeAnnual': take_home_annual}
 
 
-def _upload(u, viewer):
+def _upload(u, viewer, settings=None):
+    settings = settings or CtcSettings.current()
     return {
         'id': u.id, 'fileName': u.original_name, 'rowCount': u.row_count,
         'uploadedBy': u.uploaded_by_name,
         'uploadedAt': u.created_at.isoformat() if u.created_at else None,
         'canDelete': u.can_manage(viewer),
-        'candidates': [_candidate(c) for c in u.candidates.all()],
+        'candidates': [_candidate(c, settings) for c in u.candidates.all()],
     }
 
 
@@ -96,7 +111,8 @@ class CtcUploadListView(PortalScopedAPIView):
         rows = CtcUpload.objects.prefetch_related('candidates')
         if not user.is_superadmin:
             rows = rows.filter(uploaded_by=user)
-        return Response([_upload(u, user) for u in rows])
+        settings = CtcSettings.current()
+        return Response([_upload(u, user, settings) for u in rows])
 
     def post(self, request):
         user, err = require_app(request, AppKey.CTC)
@@ -209,13 +225,13 @@ def _visible_candidate(user, pk):
     return c if c and c.upload.can_manage(user) else None
 
 
-def _breakdown(c):
+def _breakdown(c, settings=None):
     return calculate(ctc_annual=c.ctc, cadre=c.cadre, grade=c.grade, category=c.category,
                      department=c.department, designation=c.designation,
                      work_location=c.work_location, children=c.number_of_children,
                      options=c.gross_earnings, tax_regime=c.tax_regime,
                      date_of_joining=c.date_of_joining,
-                     settings=CtcSettings.current())
+                     settings=settings or CtcSettings.current())
 
 
 class CtcBreakdownView(PortalScopedAPIView):

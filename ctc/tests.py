@@ -286,6 +286,15 @@ class CtcUploads(TestCase):
                              404, f"Bob could open Alice's candidate via {url}")
         self.assertEqual(self.client.get(f'{BASE}/candidates/{c.id}/pdf/', **self._auth(self.admin)).status_code, 200)
 
+    def test_the_list_carries_the_same_in_hand_as_the_pdf(self):
+        self._upload(self.alice, _xlsx([ROW]))
+        c = CtcCandidate.objects.get()
+        b = self.client.get(f'{BASE}/candidates/{c.id}/breakdown/', **self._auth(self.alice)).json()['breakdown']
+        row = self.client.get(f'{BASE}/uploads/', **self._auth(self.alice)).json()[0]['candidates'][0]
+        self.assertEqual(row['takeHome'], b['takeHome'])
+        self.assertEqual(row['takeHomeAnnual'], b['takeHomeAnnual'])
+        self.assertGreater(row['takeHome'], 0)
+
     def test_only_a_superadmin_edits_settings_and_they_feed_the_breakdown(self):
         url = f'{BASE}/settings/'
         self.assertFalse(self.client.get(url, **self._auth(self.alice)).json()['canEdit'])

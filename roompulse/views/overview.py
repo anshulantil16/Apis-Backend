@@ -14,6 +14,8 @@ from datetime import timedelta
 
 from django.db.models import Count, Min
 from django.utils import timezone
+
+from config.tz import ist_day_start
 from rest_framework.views import APIView
 from rest_framework.response import Response
 
@@ -160,8 +162,15 @@ class OverviewView(APIView):
                 'last_synced_at': last_sync.isoformat() if last_sync else None,
             },
             'today': {
+                # A datetime range, not created_at__date: the __date lookup
+                # compiles to CONVERT_TZ on MySQL, which answers NULL where
+                # the server's zone tables were never loaded, and a NULL
+                # matches nothing -- so this would read 0 every day of the
+                # year without ever looking wrong. It did on the Sign-ins page.
                 'tickets_raised': SupportTicket.objects.filter(
-                    created_at__date=today).exclude(origin='logged').count(),
+                    created_at__gte=ist_day_start(today),
+                    created_at__lt=ist_day_start(today + timedelta(days=1)),
+                ).exclude(origin='logged').count(),
                 'jobs_done': SupportTicket.objects.filter(performed_on=today).count(),
                 'bookings': todays.count(),
             },
