@@ -15,7 +15,10 @@ What counts, at HO and at Plant:
 raised more than 2 working days ago. Working days skip Sundays only.
 Requests raised before HO / Plant existed have no location and are left out.
 
-Who is told (ESCALATION below):
+Who is told: the manager the Super Admin picked for that person under Help
+Desk -> Manage (AdminUser.manager_email) -- an address, chosen from the
+directory, so none of the name matching below applies. Where none is
+picked, the built-in default (ESCALATION below):
   HO IT ticket with Kunal Parewa                      -> Devender Kumar
   HO IT ticket with Devender Kumar                    -> Pankaj Tripathi
   HO admin / room booking with Kanchan Juneja
@@ -159,13 +162,13 @@ def escalation_problems():
                     said.add(who)
                     out.append(f'"{who}", who {role}, is not in the directory or the Help Desk '
                                'roster, so nothing is escalated to or from them. Check the '
-                               'spelling in HRMS.')
+                               'spelling in HRMS, or pick the manager under Help Desk → Manage.')
                 elif len(hits) > 1:
                     said.add(who)
                     out.append(f'"{who}", who {role}, matches {len(hits)} different people '
                                f'({", ".join(sorted(hits))}), so nothing is escalated to or '
                                'from them — one rung cannot be two people. Correct the name in '
-                               'HRMS, or set the roster so only one of them holds that desk.')
+                               'HRMS, or pick the manager under Help Desk → Manage.')
     return out
 
 
@@ -199,16 +202,23 @@ def overdue(viewer_email, now=None):
     # Resolved once, against the roster, and never per row: who may see a
     # request must not depend on how many rows there happen to be.
     people = desk_people()
+    picked = {a.email.lower(): a.manager_email.lower() for a in
+              AdminUser.objects.exclude(manager_email='').only('email', 'manager_email')}
     owners = {}
     rows = []
     for kind, location, obj in late:
         handler = names.get((obj.assigned_to_email or '').lower()) or obj.assigned_to_name or ''
-        boss = escalate_to(kind, location, handler)
-        if not boss:
-            continue
-        if boss not in owners:
-            owners[boss] = owner_email(boss, people)
-        owner = owners[boss]
+        handler_email = (obj.assigned_to_email or '').strip().lower()
+        if handler_email in picked:
+            # The manager picked under Manage: already an address.
+            owner = picked[handler_email]
+        else:
+            boss = escalate_to(kind, location, handler)
+            if not boss:
+                continue
+            if boss not in owners:
+                owners[boss] = owner_email(boss, people)
+            owner = owners[boss]
         # No single person answers to that name, so nobody is told -- rather
         # than two people being, one of whom has no business reading this.
         # The comparison is on addresses, so it cannot turn on a spelling.

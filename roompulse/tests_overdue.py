@@ -202,3 +202,50 @@ class EscalationSetup(TestCase):
     def test_it_reaches_the_super_admin_overview(self):
         self.assertTrue(any('Kunal Parewa' in p for p in escalation_problems()),
                         'the overview appends these to its problems list')
+
+
+class ManagerPickedUnderManage(Overdue):
+    """The Super Admin picks each person's manager; that wins over the default."""
+
+    def pick(self, person_email, manager_email, who=None):
+        from .views.auth import SUPER_ADMIN_EMAIL
+        row = AdminUser.objects.get(email=person_email)
+        return self.client.patch(f'{API}/admins/', {'id': row.id, 'manager_email': manager_email},
+                                 content_type='application/json', **auth(who or SUPER_ADMIN_EMAIL))
+
+    def test_the_picked_manager_is_alerted_instead_of_the_default(self):
+        t = self.ticket(KUNAL)
+        self.assertEqual(self.pick(KUNAL, PANKAJ).status_code, 200)
+        self.assertEqual(self.get(PANKAJ), [('ticket', t.id)])
+        self.assertEqual(self.get(DEVENDER), [])
+
+    def test_clearing_it_goes_back_to_the_default(self):
+        t = self.ticket(KUNAL)
+        self.pick(KUNAL, PANKAJ)
+        self.assertEqual(self.pick(KUNAL, '').status_code, 200)
+        self.assertEqual(self.get(DEVENDER), [('ticket', t.id)])
+        self.assertEqual(self.get(PANKAJ), [])
+
+    def test_somebody_not_named_by_default_can_be_given_a_manager(self):
+        other = 'someone.it@apisindia.com'
+        AdminUser.objects.create(email=other, name='Someone Else', scope='it_support', location='ho')
+        t = self.ticket(other)
+        self.pick(other, DEVENDER)
+        self.assertEqual(self.get(DEVENDER), [('ticket', t.id)])
+
+    def test_the_roster_shows_the_picked_and_the_default_manager(self):
+        from .views.auth import SUPER_ADMIN_EMAIL
+        self.pick(RAVI, PANKAJ)
+        rows = {r['email']: r for r in self.client.get(f'{API}/admins/', **auth(SUPER_ADMIN_EMAIL)).json()['results']}
+        self.assertEqual(rows[RAVI]['manager_email'], PANKAJ)
+        self.assertEqual(rows[RAVI]['manager_name'], 'Pankaj Tripathi')
+        self.assertEqual(rows[KUNAL]['manager_email'], '')
+        self.assertEqual(rows[KUNAL]['manager_default'], 'Devender Kumar')
+
+    def test_only_the_super_admin_can_pick(self):
+        self.assertEqual(self.pick(KUNAL, PANKAJ, who=DEVENDER).status_code, 403)
+        self.assertEqual(AdminUser.objects.get(email=KUNAL).manager_email, '')
+
+    def test_not_themselves_and_not_somebody_unknown(self):
+        self.assertEqual(self.pick(KUNAL, KUNAL).status_code, 400)
+        self.assertEqual(self.pick(KUNAL, 'stranger@gmail.com').status_code, 400)

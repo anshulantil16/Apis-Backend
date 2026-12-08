@@ -514,6 +514,12 @@ So two rules, and neither is optional:
   `views/overview.py` appends it to the Super Admin's problems list. The fix
   is a spelling correction in HRMS, which is why the message says that.
 
+**A manager picked under Help Desk → Manage beats all of this.**
+`AdminUser.manager_email` (migration 0025) is set by the Super Admin from the
+directory, so it is an address from the start and no name is matched. Blank
+falls back to `ESCALATION`. It is also the fix for a rung that matches nobody
+or several, which is why `escalation_problems()` suggests it.
+
 Anything else keyed on a person's name owes itself the same question: what
 happens when two people answer to it? Goal Setting reached the same
 conclusion from two "Sunil Kumar"s and chose to report rather than guess.
