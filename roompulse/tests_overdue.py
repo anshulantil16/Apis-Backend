@@ -199,6 +199,38 @@ class EscalationSetup(TestCase):
         self.assertNotIn('Kunal Parewa', said)
         self.assertNotIn('Devender Kumar', said)
 
+    def _two_praveens(self):
+        AdminUser.objects.create(email='praveen.s@apisindia.com', name='Praveen Sharma',
+                                 scope='admin', location='plant')
+        PortalUser.objects.create(email='praveen.ks@apisindia.com', employee_code='PK1',
+                                  name='Praveen Kumar Sharma')
+
+    def _plant_desks(self, ravi_pick, amandeep_pick):
+        for email, name, scope, pick in (
+                ('ravi.s@apisindia.com', 'Ravi Sharma', 'it_support', ravi_pick),
+                ('amandeep@apisindia.com', 'Amandeep', 'admin', amandeep_pick)):
+            AdminUser.objects.create(email=email, name=name, scope=scope, location='plant',
+                                     manager_email=pick, manager_name='Picked Person' if pick else '')
+
+    def test_an_ambiguous_rung_everyone_has_overridden_is_not_reported(self):
+        """Both Plant rungs point at the ambiguous "Praveen Sharma". Once the
+        Super Admin has picked a manager for BOTH handlers, the default is
+        unused and the complaint is noise -- worse, it tells them to do the
+        thing they have just done."""
+        self._two_praveens()
+        self._plant_desks('pankaj.t@apisindia.com', 'pankaj.t@apisindia.com')
+        self.assertFalse([p for p in escalation_problems() if 'Praveen Sharma' in p],
+                         escalation_problems())
+
+    def test_it_is_still_reported_while_one_handler_relies_on_it(self):
+        """The safeguard is not a mute button: Amandeep still falls back to
+        the default, so the ambiguity still costs somebody their alert."""
+        self._two_praveens()
+        self._plant_desks('pankaj.t@apisindia.com', '')
+        said = [p for p in escalation_problems() if 'Praveen Sharma' in p]
+        self.assertEqual(len(said), 1, escalation_problems())
+        self.assertIn('matches 2 different people', said[0])
+
     def test_it_reaches_the_super_admin_overview(self):
         self.assertTrue(any('Kunal Parewa' in p for p in escalation_problems()),
                         'the overview appends these to its problems list')

@@ -146,12 +146,21 @@ def escalation_problems():
     Read by the Super Admin overview. An escalation nobody receives is worth
     saying out loud: the request simply sits there and the person who should
     have been told never learns it exists.
+
+    A rung whose handler has a manager picked under Manage is skipped: that
+    default is not used any more, so reporting it would be noise -- and the
+    message says to pick a manager, which they would already have done.
+    Nothing is muted while even one handler still falls back to it.
     """
     people = desk_people()
+    overridden = [n for n in AdminUser.objects.exclude(manager_email='')
+                  .values_list('name', flat=True) if n]
     said, out = set(), []
     for (desk, location), pairs in sorted(ESCALATION.items()):
         where = 'HO' if location == 'ho' else 'Plant'
         for has_it, boss in pairs:
+            if any(same_person(n, has_it) for n in overridden):
+                continue                    # this rung is not in use
             for who, role in ((has_it, f'handles {desk.upper()} requests at {where}'),
                               (boss, f'is told about overdue {desk.upper()} requests at {where}')):
                 if who in said:
