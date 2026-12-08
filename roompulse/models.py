@@ -560,6 +560,11 @@ class AdminUser(models.Model):
     name       = models.CharField(max_length=200, blank=True)
     scope      = models.CharField(max_length=20, choices=SCOPE_CHOICES, default='admin')
     location   = models.CharField(max_length=10, choices=LOCATION_CHOICES, blank=True, default='')
+    # Who is alerted when a request with this person is still not resolved
+    # after 2 working days (overdue.py). Set by the Super Admin under Manage,
+    # picked from the company directory. Blank = the built-in default.
+    manager_email = models.EmailField(blank=True, default='')
+    manager_name  = models.CharField(max_length=200, blank=True, default='')
     added_by   = models.CharField(max_length=200, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

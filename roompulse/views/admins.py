@@ -5,25 +5,38 @@ from rest_framework.response import Response
 from ..models import AdminUser, Employee
 from .perms import require_role, actor_role
 from .auth import SUPER_ADMIN_EMAIL
+from ..directory import in_directory
+from ..people import name_map
 
 
 class AdminRosterView(APIView):
     def get(self, request):
         if (err := require_role(request, 'super_admin')):
             return err
+        from ..overdue import escalate_to
         admins = AdminUser.objects.all()
         return Response({'results': [{
             'id': a.id, 'email': a.email, 'name': a.name, 'scope': a.scope,
             'location': a.location,
+            # Who is alerted after 2 working days: the one picked here, or
+            # else the built-in default for this person (overdue.ESCALATION).
+            'manager_email': a.manager_email, 'manager_name': a.manager_name,
+            'manager_default': escalate_to('ticket' if a.scope == 'it_support' else 'resource',
+                                           a.location, a.name),
             'added_by': a.added_by, 'created_at': a.created_at.isoformat(),
         } for a in admins], 'count': admins.count()})
 
     def patch(self, request):
         """Set where one person handles requests from: {id, location:
         'ho' | 'plant' | ''}. The IT ticket and admin request forms offer
-        only the people for the place the request is from."""
+        only the people for the place the request is from.
+
+        Or their manager for the 2-day alert: {id, manager_email} -- somebody
+        on the company directory, or '' for the built-in default."""
         if (err := require_role(request, 'super_admin')):
             return err
+        if 'manager_email' in request.data:
+            return self._set_manager(request)
         location = str(request.data.get('location') or '').strip().lower()
         if location not in {c[0] for c in AdminUser.LOCATION_CHOICES}:
             return Response({'error': 'Choose HO, Plant or Not set.'}, status=400)
@@ -35,6 +48,25 @@ class AdminRosterView(APIView):
         obj.save(update_fields=['location'])
         label = dict(AdminUser.LOCATION_CHOICES)[location]
         return Response({'message': f'{obj.name or obj.email}: {label}.', 'location': location})
+
+    def _set_manager(self, request):
+        try:
+            obj = AdminUser.objects.get(id=request.data.get('id'))
+        except (AdminUser.DoesNotExist, TypeError, ValueError):
+            return Response({'error': 'Admin not found.'}, status=404)
+        email = str(request.data.get('manager_email') or '').strip().lower()
+        if email:
+            if email == obj.email.lower():
+                return Response({'error': 'Somebody cannot be their own manager.'}, status=400)
+            if not (in_directory(email) or AdminUser.objects.filter(email=email).exists()):
+                return Response({'error': 'Pick somebody from the company directory.'}, status=400)
+        name = (name_map([email]).get(email) or email.split('@')[0]) if email else ''
+        obj.manager_email, obj.manager_name = email, name[:200]
+        obj.save(update_fields=['manager_email', 'manager_name'])
+        who = obj.name or obj.email
+        return Response({'message': (f'{who}: overdue requests now alert {name}.' if email
+                                     else f'{who}: back to the default manager.'),
+                         'manager_email': email, 'manager_name': obj.manager_name})
 
     def post(self, request):
         if (err := require_role(request, 'super_admin')):

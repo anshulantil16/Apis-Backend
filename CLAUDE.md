@@ -511,8 +511,24 @@ So two rules, and neither is optional:
 - **It fails closed, and says so.** An ambiguous rung tells nobody, which
   would be a silent outage, so `escalation_problems()` reports every rung
   that matches nobody or several — with the addresses — and
-  `views/overview.py` appends it to the Super Admin's problems list. The fix
-  is a spelling correction in HRMS, which is why the message says that.
+  `views/overview.py` appends it to the Super Admin's problems list.
+
+The real remedy is now to pick the person's manager under **Help Desk →
+Manage** (`AdminUser.manager_email`, super admin only, chosen from the
+directory). That is an address, so it bypasses the name matching entirely;
+the `ESCALATION` table is only the fallback for anyone with no pick.
+
+**A reported problem must be one the reader can clear.** A rung whose handler
+has a picked manager is therefore not reported — it is not in use — while a
+rung even one handler still falls back to is. Without that, the overview told
+an admin to pick a manager they had already picked, and a problems list that
+cannot be emptied is one nobody reads.
+
+**A manager picked under Help Desk → Manage beats all of this.**
+`AdminUser.manager_email` (migration 0025) is set by the Super Admin from the
+directory, so it is an address from the start and no name is matched. Blank
+falls back to `ESCALATION`. It is also the fix for a rung that matches nobody
+or several, which is why `escalation_problems()` suggests it.
 
 Anything else keyed on a person's name owes itself the same question: what
 happens when two people answer to it? Goal Setting reached the same
