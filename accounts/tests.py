@@ -1324,3 +1324,36 @@ class AdminLoginStatsTests(TestCase):
                                          'people': 1, 'logins': 1})
         names = {p['name']: p['logins'] for p in d['day']['people']}
         self.assertEqual(names, {'Anshul Antil': 1, 'Aa': 2})
+
+    def test_the_30_day_figure_does_not_shrink_when_the_chart_shows_7(self):
+        """The cards beside the chart answer their own question.
+
+        Asking for a 7-day chart must not quietly turn "last 30 days" into
+        "last 7": they sit next to each other and would disagree.
+        """
+        PortalSession.start(self.a)
+        PortalSession.objects.filter(user=self.a).update(
+            created_at=timezone.now() - timedelta(days=20))
+        for days in (7, 30, 90):
+            d = self.client.get(self.URL, {'days': days}, **self.auth).json()
+            self.assertEqual(d['summary']['month_people'], 2,
+                             f'A signed in 20 days ago; days={days} must still see them')
+
+    def test_it_never_asks_the_DATABASE_to_convert_time_zones(self):
+        """Days are worked out in Python, on purpose.
+
+        TruncDate(tzinfo=...) compiles to CONVERT_TZ on MySQL, which returns
+        NULL -- not an error -- where the zone tables were never loaded with
+        mysql_tzinfo_to_sql. A NULL matches no filter, so every day-based
+        figure silently reads 0 while "ever signed in" still reads correctly:
+        exactly what the live portal showed. SQLite has no such gap, so the
+        only way to test it from here is to insist the SQL does no zone
+        conversion at all.
+        """
+        from django.test.utils import CaptureQueriesContext
+        from django.db import connection
+        with CaptureQueriesContext(connection) as q:
+            self.assertEqual(self.client.get(self.URL, **self.auth).status_code, 200)
+        converts = [x['sql'] for x in q.captured_queries
+                    if 'CONVERT_TZ' in x['sql'] or 'django_datetime_cast_date' in x['sql']]
+        self.assertEqual(converts, [], 'the database must not be asked to convert zones')

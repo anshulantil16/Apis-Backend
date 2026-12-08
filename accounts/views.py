@@ -17,7 +17,7 @@ from django.utils import timezone
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from config.tz import IST, local_str
+from config.tz import IST, ist_day_start, local_str
 from .models import (AppKey, DEFAULT_APPS, SUPERADMIN_BOOTSTRAP_EMAIL,
                      HrmsSyncLog, PortalOTP, PortalSession, PortalUser, Wish)
 from . import wishes
@@ -1027,6 +1027,13 @@ class AdminLoginStatsView(PortalAPIView):
     first sign-in. Days are India days (IST). "People" counts each person
     once however many times they signed in; "sign-ins" counts every one.
     `date` picks the day whose list of names is returned (default today).
+
+    Every day here is a datetime range worked out in Python, never a
+    TruncDate(tzinfo=...). On MySQL that compiles to CONVERT_TZ, which
+    answers NULL -- not an error -- when the server's zone tables were never
+    loaded, and a NULL matches no filter: the page then reports nobody signed
+    in today while still reporting the people who ever did. It did exactly
+    that on the live portal.
     """
 
     def get(self, request):
@@ -1035,7 +1042,6 @@ class AdminLoginStatsView(PortalAPIView):
         if err:
             return err
         from django.db.models import Count, Max, Min
-        from django.db.models.functions import TruncDate
 
         try:
             days = min(max(int(request.query_params.get('days', 30)), 1), 366)
@@ -1044,32 +1050,52 @@ class AdminLoginStatsView(PortalAPIView):
         today = timezone.localdate()
         start = today - timedelta(days=days - 1)
 
-        rows = PortalSession.objects.annotate(day=TruncDate('created_at', tzinfo=IST))
+        # One pass over the window, bucketed by IST day in Python. The window
+        # is at most a year of sign-ins, and counting them here rather than in
+        # SQL is what makes the same numbers come out on SQLite and MySQL.
+        # It always reaches back 30 days even when the chart is showing 7, so
+        # that the "last 30 days" figure beside it does not shrink to the
+        # chart's range -- the two are answering different questions.
+        seen = {}                       # IST date -> {'logins': n, 'people': {ids}}
+        for user_id, created in (PortalSession.objects
+                                 .filter(created_at__gte=ist_day_start(
+                                     min(start, today - timedelta(days=29))))
+                                 .values_list('user_id', 'created_at')):
+            d = timezone.localtime(created, IST).date()
+            row = seen.setdefault(d, {'logins': 0, 'people': set()})
+            row['logins'] += 1
+            row['people'].add(user_id)
 
-        def people_since(d):
-            return rows.filter(day__gte=d).values('user').distinct().count()
-
-        per_day = {r['day']: r for r in (rows.filter(day__gte=start).values('day')
-                                         .annotate(logins=Count('id'), people=Count('user', distinct=True)))}
         daily = []
         for i in range(days):
             d = today - timedelta(days=i)
-            r = per_day.get(d)
-            daily.append({'date': d.isoformat(), 'people': r['people'] if r else 0,
-                          'logins': r['logins'] if r else 0})
+            row = seen.get(d)
+            daily.append({'date': d.isoformat(), 'people': len(row['people']) if row else 0,
+                          'logins': row['logins'] if row else 0})
+
+        def people_since(d):
+            """How many different people signed in on or after day `d`."""
+            people = set()
+            for day, row in seen.items():
+                if day >= d:
+                    people |= row['people']
+            return len(people)
 
         try:
             pick = date.fromisoformat(request.query_params.get('date') or today.isoformat())
         except ValueError:
             pick = today
-        on_day = (rows.filter(day=pick).values('user__name', 'user__email', 'user__department')
+        on_day = (PortalSession.objects
+                  .filter(created_at__gte=ist_day_start(pick),
+                          created_at__lt=ist_day_start(pick + timedelta(days=1)))
+                  .values('user__name', 'user__email', 'user__department')
                   .annotate(logins=Count('id'), first=Min('created_at'), last=Max('created_at'))
                   .order_by('first'))
 
         return Response({
             'summary': {
                 'today_people': people_since(today),
-                'today_logins': rows.filter(day=today).count(),
+                'today_logins': seen.get(today, {}).get('logins', 0),
                 'week_people': people_since(today - timedelta(days=6)),
                 'month_people': people_since(today - timedelta(days=29)),
                 'ever_people': PortalSession.objects.values('user').distinct().count(),
