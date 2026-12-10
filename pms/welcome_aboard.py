@@ -116,18 +116,25 @@ VALUES = [
 # template's and only the overall page shape differs.
 PAGE_W, PAGE_H = A4
 
-# Every band is a fraction of the page, so the poster looks the same whatever
-# the page size becomes later. Values read off the approved artwork.
+# The hairline frame around the whole poster. Every fraction below is measured
+# INSIDE it, never across the full page: measured across the page, a band that
+# runs 0.0 -> 1.0 ends up a few points wider than the frame it is supposed to
+# sit in, and prints as a colour bar hanging off both edges.
+FRAME   = 4.0
+INNER_W = PAGE_W - 2 * FRAME
+
+# Every band is a fraction of that inner width, so the poster looks the same
+# whatever the page size becomes later. Values read off the approved artwork.
 X_SPLIT    = 0.482        # white/gold split in the header, and in the strips
-GREEN_X0   = 0.010
-GREEN_X1   = 0.272
+GREEN_X0   = 0.006
+GREEN_X1   = 0.270
 BODY_X0    = 0.300
-BODY_X1    = 0.965
+BODY_X1    = 0.968
 
 
 def _f(v):
-    """Fraction of the page width -> points."""
-    return v * PAGE_W
+    """Fraction of the width INSIDE the frame -> points from the page's left."""
+    return FRAME + v * INNER_W
 
 
 def _ordinal(n):
@@ -139,7 +146,7 @@ def _ordinal(n):
 
 
 def fmt_banner_date(v):
-    """'02nd Dec, 2026' — the exact form the template's date strip uses.
+    """'02nd December, 2026' — the date strip, spelled out in full.
 
     Anything that is not a date passes through untouched, so People & Culture
     can type a phrase there if they ever need to.
@@ -155,7 +162,7 @@ def fmt_banner_date(v):
             d = _p.parse(str(v).strip(), dayfirst=True).date()
         except Exception:
             return str(v).strip()
-    return f"{d.day:02d}{_ordinal(d.day)} {d.strftime('%b')}, {d.year}"
+    return f"{d.day:02d}{_ordinal(d.day)} {d.strftime('%B')}, {d.year}"
 
 
 def fmt_long_date(v):
@@ -298,35 +305,75 @@ def build_body_paragraphs(d):
 #  PDF
 # ══════════════════════════════════════════════════════════════════════════
 
-def _draw_photo(c, img_bytes, x, y, w, h):
-    """Draw the joiner's photograph inside the box (x, y, w, h), keeping its
-    aspect ratio and centring it. Draws the empty frame when there is no photo
-    or the upload cannot be read — an announcement without a picture is still
-    an announcement, and a broken image must not lose the whole poster.
+def photo_box(img_bytes, avail_w, max_h):
+    """The (width, height) the photograph should occupy.
+
+    Taken from the IMAGE's own proportions rather than a fixed frame. A fixed
+    portrait frame letterboxes every photograph that is not exactly that
+    shape, and the white bars above and below it are the first thing anyone
+    notices on the poster. Here the frame is the picture: it fills the column
+    unless that would make it too tall, and then it is the height that
+    governs and the width that gives way.
+
+    Falls back to passport proportions when there is no photograph or the
+    upload cannot be read, so the empty placeholder still looks deliberate.
     """
-    c.setFillColor(white)
-    c.rect(x, y, w, h, stroke=0, fill=1)
+    fallback = (avail_w, min(max_h, avail_w * 1.22))
+    if not img_bytes:
+        return fallback
+    try:
+        iw, ih = ImageReader(io.BytesIO(img_bytes)).getSize()
+        if not iw or not ih:
+            return fallback
+    except Exception:
+        return fallback
+    h = avail_w * ih / iw
+    if h <= max_h:
+        return (avail_w, h)
+    return (max_h * iw / ih, max_h)
+
+
+def _draw_photo(c, img_bytes, x, y, w, h):
+    """Draw the photograph filling exactly (x, y, w, h).
+
+    The box was sized from this same image by `photo_box`, so the picture
+    fills it edge to edge and there is nothing to letterbox. Draws the empty
+    frame when there is no photo or the upload cannot be read — an
+    announcement without a picture is still an announcement, and a broken
+    image must not lose the whole poster.
+    """
     drawn = False
     if img_bytes:
         try:
-            reader = ImageReader(io.BytesIO(img_bytes))
-            iw, ih = reader.getSize()
-            scale = min(w / iw, h / ih)
-            dw, dh = iw * scale, ih * scale
-            c.drawImage(reader, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh,
-                        preserveAspectRatio=True, mask='auto')
+            c.drawImage(ImageReader(io.BytesIO(img_bytes)), x, y, w, h,
+                        preserveAspectRatio=False, mask='auto')
             drawn = True
         except Exception:
             drawn = False
     if not drawn:
         c.setFillColor(HexColor('#EFEFEF'))
-        c.rect(x + 2, y + 2, w - 4, h - 4, stroke=0, fill=1)
+        c.rect(x, y, w, h, stroke=0, fill=1)
         c.setFillColor(HexColor('#9A9A9A'))
         c.setFont('Helvetica-Oblique', 8)
         c.drawCentredString(x + w / 2, y + h / 2 - 3, 'Photograph')
     c.setStrokeColor(HAIRLINE)
     c.setLineWidth(0.8)
     c.rect(x, y, w, h, stroke=1, fill=0)
+
+
+def _wrap_words(c, text, font, size, width):
+    """`text` split into the fewest lines that each fit `width`."""
+    words, lines, line = text.split(), [], ''
+    for w in words:
+        trial = f'{line} {w}'.strip()
+        if line and c.stringWidth(trial, font, size) > width:
+            lines.append(line)
+            line = w
+        else:
+            line = trial
+    if line:
+        lines.append(line)
+    return lines
 
 
 def _fit_paragraphs(paras, width, height, sizes=(11.5, 11, 10.5, 10, 9.5, 9, 8.5, 8, 7.5, 7)):
@@ -375,7 +422,7 @@ def generate_welcome_aboard_pdf(d, photo_bytes=None):
     # ── outer frame ────────────────────────────────────────────────────────
     c.setStrokeColor(black)
     c.setLineWidth(1.0)
-    c.rect(4, 4, PAGE_W - 8, PAGE_H - 8, stroke=1, fill=0)
+    c.rect(FRAME, FRAME, INNER_W, PAGE_H - 2 * FRAME, stroke=1, fill=0)
 
     # ── 1. header: logo | WELCOME ABOARD ───────────────────────────────────
     hdr_h = 0.128 * H
@@ -383,10 +430,10 @@ def generate_welcome_aboard_pdf(d, photo_bytes=None):
     band(0, hdr_h, X_SPLIT, 1.0, GOLD_BAND)
     c.setFillColor(white)
     c.setFont('Helvetica-Bold', 25)
-    c.drawRightString(_f(0.965), H - hdr_h / 2 - 9, 'WELCOME ABOARD')
+    c.drawRightString(_f(0.962), H - hdr_h / 2 - 9, 'WELCOME ABOARD')
     if _LOGO_BYTES:
         try:
-            lw = _f(0.205)
+            lw = 0.205 * INNER_W
             lh = lw * 109 / 198
             c.drawImage(ImageReader(io.BytesIO(_LOGO_BYTES)),
                         _f(0.115), H - (hdr_h + lh) / 2 - 2, lw, lh,
@@ -395,7 +442,7 @@ def generate_welcome_aboard_pdf(d, photo_bytes=None):
             pass
     c.setStrokeColor(black)
     c.setLineWidth(0.8)
-    c.line(4, H - hdr_h, PAGE_W - 4, H - hdr_h)
+    c.line(FRAME, H - hdr_h, PAGE_W - FRAME, H - hdr_h)
 
     # ── 2. date | department ───────────────────────────────────────────────
     strip_h = 26
@@ -411,44 +458,53 @@ def generate_welcome_aboard_pdf(d, photo_bytes=None):
     c.drawCentredString(_f((X_SPLIT + 1) / 2), H - y - strip_h / 2 - 4,
                         f"Department -  {dept}" if dept else 'Department')
     c.setStrokeColor(black)
-    c.line(4, H - y - strip_h, PAGE_W - 4, H - y - strip_h)
+    c.line(FRAME, H - y - strip_h, PAGE_W - FRAME, H - y - strip_h)
 
     # ── 3. "Appointment of <designation>" ──────────────────────────────────
     y += strip_h + 12
     appt_h = 34
     band(y, appt_h, 0.0, 1.0, MID_BLUE)
     desig = str(d.get('designation') or '').strip()
-    c.setFont('Helvetica', 14)
     label, value = 'Appointment of  ', desig
-    lw = c.stringWidth(label, 'Helvetica', 14)
-    vw = c.stringWidth(value, 'Helvetica-Bold', 14)
-    start = (PAGE_W - lw - vw) / 2
-    base = H - y - appt_h / 2 - 5
+    # A long designation shrinks to fit the band instead of running past the
+    # frame. 14pt is the template's size and almost every title keeps it.
+    appt_size = 14
+    for appt_size in (14, 13, 12, 11, 10, 9):
+        if (c.stringWidth(label, 'Helvetica', appt_size)
+                + c.stringWidth(value, 'Helvetica-Bold', appt_size)) <= INNER_W * 0.95:
+            break
+    c.setFont('Helvetica', appt_size)
+    lw = c.stringWidth(label, 'Helvetica', appt_size)
+    vw = c.stringWidth(value, 'Helvetica-Bold', appt_size)
+    # Centred on the BAND, and never allowed to start before it: a long
+    # designation centred on the page runs out past the frame on both sides.
+    start = max(_f(0.02), (_f(0.0) + _f(1.0) - lw - vw) / 2)
+    base = H - y - appt_h / 2 - appt_size / 2.8
     c.setFillColor(HexColor('#404040'))
     c.drawString(start, base, label)
     c.setFillColor(NAVY_TEXT)
-    c.setFont('Helvetica-Bold', 14)
+    c.setFont('Helvetica-Bold', appt_size)
     c.drawString(start + lw, base, value)
 
     # ── 6. footer, measured up from the bottom ─────────────────────────────
     foot_h = 30
     c.setFillColor(FOOT_NAVY)
-    c.rect(_f(0.0), 4, _f(0.31), foot_h, stroke=0, fill=1)
+    c.rect(_f(0.0), FRAME, _f(0.31) - _f(0.0), foot_h, stroke=0, fill=1)
     c.setFillColor(GOLD_BAND)
-    c.rect(_f(0.31), 4, _f(0.645) - _f(0.31), foot_h, stroke=0, fill=1)
+    c.rect(_f(0.31), FRAME, _f(0.645) - _f(0.31), foot_h, stroke=0, fill=1)
     c.setFillColor(PALE_BLUE)
-    c.rect(_f(0.645), 4, PAGE_W - 4 - _f(0.645), foot_h, stroke=0, fill=1)
+    c.rect(_f(0.645), FRAME, _f(1.0) - _f(0.645), foot_h, stroke=0, fill=1)
     c.setFillColor(white)
     c.setFont('Helvetica-Bold', 11)
-    c.drawString(_f(0.03), 4 + foot_h / 2 - 4, FOOTER_LEFT)
-    c.drawCentredString(_f((0.31 + 0.645) / 2), 4 + foot_h / 2 - 4, FOOTER_SITE)
+    c.drawString(_f(0.025), FRAME + foot_h / 2 - 4, FOOTER_LEFT)
+    c.drawCentredString(_f((0.31 + 0.645) / 2), FRAME + foot_h / 2 - 4, FOOTER_SITE)
     c.setFillColor(NAVY_TEXT)
     c.setFont('Helvetica', 11)
-    c.drawCentredString(_f((0.645 + 1.0) / 2), 4 + foot_h / 2 - 4, FOOTER_RIGHT)
+    c.drawCentredString(_f((0.645 + 1.0) / 2), FRAME + foot_h / 2 - 4, FOOTER_RIGHT)
 
     # ── 4/5. the two body columns ──────────────────────────────────────────
     col_top = y + appt_h + 20              # from the top
-    col_bottom = 4 + foot_h + 16           # from the bottom
+    col_bottom = FRAME + foot_h + 16       # from the bottom
     col_h = H - col_top - col_bottom
 
     # Left: the green values column.
@@ -458,10 +514,13 @@ def generate_welcome_aboard_pdf(d, photo_bytes=None):
     c.rect(gx0, col_bottom, gw, col_h, stroke=0, fill=1)
 
     pad = 10
-    photo_w = gw - 2 * pad
-    photo_h = photo_w * 1.22                      # passport proportions
-    photo_y = H - col_top - 18 - photo_h
-    _draw_photo(c, photo_bytes, gx0 + pad, photo_y, photo_w, photo_h)
+    text_x = gx0 + pad                     # one left edge for everything below
+    text_w = gw - 2 * pad
+
+    # The photograph decides its own height, so it is never letterboxed.
+    photo_w, photo_h = photo_box(photo_bytes, text_w, col_h * 0.42)
+    photo_y = H - col_top - 16 - photo_h
+    _draw_photo(c, photo_bytes, gx0 + (gw - photo_w) / 2, photo_y, photo_w, photo_h)
 
     # Name, wrapped: a long name must not run off the green column.
     name_style = ParagraphStyle('WAName', fontName='Helvetica-Bold', fontSize=15,
@@ -469,44 +528,48 @@ def generate_welcome_aboard_pdf(d, photo_bytes=None):
     for size in (15, 13.5, 12, 11, 10):
         name_style.fontSize, name_style.leading = size, size * 1.15
         np = Paragraph(_esc(name.upper()), name_style)
-        _w, nh = np.wrap(gw - 2 * pad, 200)
+        _w, nh = np.wrap(text_w, 200)
         if nh <= 60:
             break
     name_y = photo_y - 16 - nh
-    np.drawOn(c, gx0 + pad, name_y)
+    np.drawOn(c, text_x, name_y)
 
     # "The Values We Believe In" — the red highlight is part of the artwork.
-    vh_y = name_y - 42
+    # Wrapped to whatever the column can take rather than split at a fixed
+    # word, so the heading does not strand "In" on a line of its own.
+    vh_y = name_y - 34
+    heading_lines = _wrap_words(c, 'The Values We Believe In', 'Helvetica-Bold', 10, text_w - 6)
     c.setFont('Helvetica-Bold', 10)
-    heading_lines = ['The Values We Believe', 'In']
     for i, line in enumerate(heading_lines):
-        tw = c.stringWidth(line, 'Helvetica-Bold', 10)
-        ly = vh_y - i * 13
+        ly = vh_y - i * 14
         c.setFillColor(RED)
-        c.rect((gx0 + gx1) / 2 - tw / 2 - 3, ly - 3, tw + 6, 13, stroke=0, fill=1)
+        c.rect(text_x, ly - 3, c.stringWidth(line, 'Helvetica-Bold', 10) + 6, 13,
+               stroke=0, fill=1)
         c.setFillColor(white)
-        c.drawCentredString((gx0 + gx1) / 2, ly, line)
+        c.drawString(text_x + 3, ly, line)
 
     # The six values, each on its own white plate.
-    v_y = vh_y - 13 - 30
-    gap = min(26, max(16, (v_y - col_bottom - 10) / len(VALUES)))
+    #
+    # All six start at the same left edge, not centred on the column: centred,
+    # every line begins somewhere different and the capitals that spell UPLIFT
+    # stop lining up, which is the whole point of them.
+    v_y = vh_y - (len(heading_lines) - 1) * 14 - 28
+    gap = min(26, max(16, (v_y - col_bottom - 12) / len(VALUES)))
     for cap, rest in VALUES:
         cw = c.stringWidth(cap, 'Helvetica-Bold', 10)
         rw = c.stringWidth(rest, 'Helvetica', 10)
-        tw = cw + rw
-        sx = (gx0 + gx1) / 2 - tw / 2
         c.setFillColor(white)
-        c.rect(sx - 3, v_y - 3, tw + 6, 13, stroke=0, fill=1)
+        c.rect(text_x, v_y - 3, cw + rw + 6, 13, stroke=0, fill=1)
         c.setFillColor(black)
         c.setFont('Helvetica-Bold', 10)
-        c.drawString(sx, v_y, cap)
+        c.drawString(text_x + 3, v_y, cap)
         c.setFont('Helvetica', 10)
-        c.drawString(sx + cw, v_y, rest)
+        c.drawString(text_x + 3 + cw, v_y, rest)
         v_y -= gap
 
     # Right: the announcement itself.
     bx0, bx1 = _f(BODY_X0), _f(BODY_X1)
-    paras = ['Dear APISIANs'] + build_body_paragraphs(d)
+    paras = ['Dear APISIANs,'] + build_body_paragraphs(d)
     built, _size = _fit_paragraphs(paras, bx1 - bx0, col_h)
     ty = H - col_top
     for para in built:
@@ -551,13 +614,17 @@ def welcome_email_html(d, photo_cid=None, logo_cid=None):
     paras = build_body_paragraphs(d)
     body_html = ''.join(
         f'<p style="margin:0 0 11px 0;">{_markup_to_html(p)}</p>' for p in paras)
+    # Left-aligned, like the poster: centred, every line starts somewhere
+    # different and the capitals that spell UPLIFT stop lining up.
     values_html = ''.join(
-        f'<tr><td align="center" style="padding:3px 0;">'
+        f'<tr><td align="left" style="padding:3px 10px;">'
         f'<span style="background:#ffffff;padding:2px 6px;font-size:13px;">'
         f'<b>{cap}</b>{_h(rest)}</span></td></tr>'
         for cap, rest in VALUES)
+    # width only, never height: the picture keeps its own proportions here
+    # exactly as it does on the poster, so neither is letterboxed.
     photo_html = (f'<img src="cid:{photo_cid}" width="150" '
-                  f'style="display:block;border:1px solid #7f7f7f;" alt="">'
+                  f'style="display:block;height:auto;border:1px solid #7f7f7f;" alt="">'
                   if photo_cid else
                   '<div style="width:150px;height:180px;background:#efefef;'
                   'border:1px solid #7f7f7f;"></div>')
@@ -606,7 +673,7 @@ def welcome_email_html(d, photo_cid=None, logo_cid=None):
         <tr><td align="center" style="padding:14px 10px 8px 10px;">{photo_html}</td></tr>
         <tr><td align="center" style="padding:4px 8px 12px 8px;
                  font-size:16px;font-weight:bold;color:#1F3864;">{name}</td></tr>
-        <tr><td align="center" style="padding:0 8px 10px 8px;">
+        <tr><td align="left" style="padding:0 10px 10px 10px;">
           <span style="background:#C00000;color:#ffffff;font-size:12px;font-weight:bold;
                        padding:2px 5px;">The Values We Believe In</span></td></tr>
         {values_html}
@@ -614,7 +681,7 @@ def welcome_email_html(d, photo_cid=None, logo_cid=None):
       </table>
     </td>
     <td width="70%" valign="top" style="padding:0 22px 0 18px;font-size:14px;line-height:1.5;">
-      <p style="margin:0 0 11px 0;">Dear APISIANs</p>
+      <p style="margin:0 0 11px 0;">Dear APISIANs,</p>
       {body_html}
     </td>
   </tr>

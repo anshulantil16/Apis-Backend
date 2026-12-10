@@ -522,13 +522,15 @@ class WelcomeAboardAnnouncement(TestCase):
         }
 
     # ── the prose ────────────────────────────────────────────────────────
-    def test_the_banner_date_reads_the_way_the_template_prints_it(self):
+    def test_the_banner_date_spells_the_month_out(self):
+        """Full month, not an abbreviation: this is the one date everybody
+        reading the announcement looks at."""
         from pms.welcome_aboard import fmt_banner_date
         import datetime
-        self.assertEqual(fmt_banner_date(datetime.date(2026, 12, 2)), '02nd Dec, 2026')
-        self.assertEqual(fmt_banner_date(datetime.date(2026, 12, 1)), '01st Dec, 2026')
-        self.assertEqual(fmt_banner_date(datetime.date(2026, 12, 11)), '11th Dec, 2026')
-        self.assertEqual(fmt_banner_date(datetime.date(2026, 12, 23)), '23rd Dec, 2026')
+        self.assertEqual(fmt_banner_date(datetime.date(2026, 12, 2)), '02nd December, 2026')
+        self.assertEqual(fmt_banner_date(datetime.date(2026, 12, 1)), '01st December, 2026')
+        self.assertEqual(fmt_banner_date(datetime.date(2026, 10, 12)), '12th October, 2026')
+        self.assertEqual(fmt_banner_date(datetime.date(2026, 12, 23)), '23rd December, 2026')
 
     def test_a_missing_half_of_the_form_still_reads_as_sentences(self):
         """Only a name and a designation are required, so everything else has
@@ -689,6 +691,52 @@ class WelcomeAboardAnnouncement(TestCase):
         self.assertEqual(d['departments'], DEPARTMENTS)
         self.assertIn('Export', d['departments'])
         self.assertIn("Director's Office", d['departments'])
+
+    def test_the_photograph_is_never_letterboxed(self):
+        """A fixed portrait frame puts white bars above and below every photo
+        that is not exactly that shape, and that is the first thing anyone
+        notices on the poster. The box takes the picture's own proportions."""
+        import io as _io
+        from PIL import Image as _PIL
+        from pms.welcome_aboard import photo_box
+        def jpeg(w, h):
+            b = _io.BytesIO()
+            _PIL.new('RGB', (w, h), 'white').save(b, 'JPEG')
+            return b.getvalue()
+        # Landscape: the column width governs, the height follows the image.
+        w, h = photo_box(jpeg(400, 200), 136.0, 240.0)
+        self.assertAlmostEqual(w, 136.0, places=3)
+        self.assertAlmostEqual(h, 68.0, places=3)
+        # Very tall: the cap governs, and the width gives way rather than
+        # the picture being squashed.
+        w, h = photo_box(jpeg(200, 800), 136.0, 240.0)
+        self.assertAlmostEqual(h, 240.0, places=3)
+        self.assertAlmostEqual(w, 60.0, places=3)
+        self.assertLess(w, 136.0)
+        # No photo, and an unreadable one, both fall back to passport shape.
+        for bad in (None, b'not an image'):
+            w, h = photo_box(bad, 136.0, 240.0)
+            self.assertAlmostEqual(w, 136.0, places=3)
+
+    def test_nothing_is_drawn_outside_the_frame(self):
+        """The bands are fractions of the width INSIDE the hairline frame.
+        Measured across the page instead, they print as colour bars hanging
+        off both edges — which is what the "Appointment of" band did."""
+        from pms.welcome_aboard import _f, FRAME, PAGE_W
+        self.assertGreaterEqual(_f(0.0), FRAME)
+        self.assertLessEqual(_f(1.0), PAGE_W - FRAME)
+
+    def test_a_long_designation_shrinks_rather_than_overflowing(self):
+        from pms.welcome_aboard import generate_welcome_aboard_pdf
+        pdf = generate_welcome_aboard_pdf(dict(
+            self.full,
+            designation='Associate Vice President — Supply Chain Management & '
+                        'International Export Operations')).getvalue()
+        self.assertTrue(pdf.startswith(b'%PDF'))
+
+    def test_the_greeting_takes_a_comma(self):
+        from pms.welcome_aboard import welcome_email_html
+        self.assertIn('Dear APISIANs,', welcome_email_html(self.full))
 
     def test_a_realistic_announcement_stays_readable(self):
         """The poster's bands are fixed, so a long career shrinks the type
