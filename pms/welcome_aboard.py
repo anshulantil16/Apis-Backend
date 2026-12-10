@@ -43,6 +43,60 @@ FOOT_NAVY   = HexColor('#1F4E79')   # footer left
 RED         = HexColor('#C00000')   # "The Values We Believe In" highlight
 HAIRLINE    = HexColor('#7F7F7F')
 
+# The footer is the company's identity, not the joiner's: the same three cells
+# on every announcement, whether the person sits in Delhi or at the plant.
+# Fixed here rather than offered as a form field, because a field invites
+# somebody to put the joiner's own location in it and quietly make one poster
+# disagree with the rest.
+FOOTER_LEFT  = 'APIS INDIA LIMITED'
+FOOTER_SITE  = 'www.apisindia.com'
+FOOTER_RIGHT = 'Delhi, India'
+
+# The company's departments, as People & Culture maintain them. A fixed list
+# rather than a free-text box because this one goes on an announcement every
+# employee reads: "Export", "Exports" and "EXPORT" are one department, and the
+# three spellings are how a tool stops being able to answer "who joined
+# Manufacturing this year". Held here, served to the form from
+# /api/pms/welcome/options/, so there is one copy of it and not two.
+DEPARTMENTS = [
+    'Admin & Facilities',
+    'Business Development',
+    'Business Excellence',
+    'Company Secretarial',
+    "Director's Office",
+    'Engineering',
+    'Export',
+    'Finance & Accounts',
+    'Information Technology',
+    'Manufacturing',
+    'Marketing',
+    'New Product Development',
+    'People & Culture',
+    'Procurement',
+    'Production',
+    'Quality Assurance & Control',
+    'Sales',
+    'Stores & Despatch',
+    'Supply Chain Management (SCM)',
+]
+
+_DEPT_BY_KEY = {' '.join(d.lower().split()): d for d in DEPARTMENTS}
+
+
+def canonical_department(value):
+    """The list's spelling of `value`, or `value` unchanged.
+
+    Tolerant on the way in and strict on the way out. The form offers the list
+    so nothing else should arrive, but the CTC Calculator prefill carries
+    whatever was typed into a spreadsheet months ago, and an announcement is
+    not the place to discover that. A department that is genuinely not on the
+    list is kept as typed rather than blanked -- losing it would be worse than
+    an odd spelling, and it is visible on the poster either way.
+    """
+    v = str(value or '').strip()
+    return _DEPT_BY_KEY.get(' '.join(v.lower().split()), v)
+
+
 # The values are the company's, not the joiner's — fixed, never a form field.
 # The capital that opens each line spells UPLIFT; that is why the first letter
 # is set bold and the rest is not.
@@ -386,12 +440,11 @@ def generate_welcome_aboard_pdf(d, photo_bytes=None):
     c.rect(_f(0.645), 4, PAGE_W - 4 - _f(0.645), foot_h, stroke=0, fill=1)
     c.setFillColor(white)
     c.setFont('Helvetica-Bold', 11)
-    c.drawString(_f(0.03), 4 + foot_h / 2 - 4, 'APIS INDIA LIMITED')
-    c.drawCentredString(_f((0.31 + 0.645) / 2), 4 + foot_h / 2 - 4, 'www.apisindia.com')
+    c.drawString(_f(0.03), 4 + foot_h / 2 - 4, FOOTER_LEFT)
+    c.drawCentredString(_f((0.31 + 0.645) / 2), 4 + foot_h / 2 - 4, FOOTER_SITE)
     c.setFillColor(NAVY_TEXT)
     c.setFont('Helvetica', 11)
-    c.drawCentredString(_f((0.645 + 1.0) / 2), 4 + foot_h / 2 - 4,
-                        str(d.get('office_city') or 'Delhi, India'))
+    c.drawCentredString(_f((0.645 + 1.0) / 2), 4 + foot_h / 2 - 4, FOOTER_RIGHT)
 
     # ── 4/5. the two body columns ──────────────────────────────────────────
     col_top = y + appt_h + 20              # from the top
@@ -573,13 +626,13 @@ def welcome_email_html(d, photo_cid=None, logo_cid=None):
       <table width="100%" cellpadding="0" cellspacing="0"><tr>
         <td width="31%" bgcolor="#1F4E79"
             style="padding:9px 16px;color:#ffffff;font-size:13px;font-weight:bold;">
-          APIS INDIA LIMITED</td>
+          {_h(FOOTER_LEFT)}</td>
         <td width="33%" bgcolor="#C9A227" align="center"
             style="padding:9px 0;color:#ffffff;font-size:13px;font-weight:bold;">
-          www.apisindia.com</td>
+          {_h(FOOTER_SITE)}</td>
         <td width="36%" bgcolor="#C6D9F1" align="center"
             style="padding:9px 0;color:#1F3864;font-size:13px;">
-          {_h(d.get('office_city') or 'Delhi, India')}</td>
+          {_h(FOOTER_RIGHT)}</td>
       </tr></table>
     </td>
   </tr>

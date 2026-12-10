@@ -11,6 +11,7 @@ there is instead:
     GET    welcome/<id>/pdf/    download
     GET    welcome/history/     everything announced so far
     GET    welcome/recipients/  who the announcement can go to
+    GET    welcome/options/      the fixed department list the form offers
 
 The preview endpoint is the one that matters for usability: the poster is a
 piece of artwork with somebody's photograph on it, and nobody should have to
@@ -25,6 +26,7 @@ from rest_framework.response import Response
 from accounts.auth import SessionRequiredAPIView, current_session
 
 from ..models import WelcomeAboard
+from ..welcome_aboard import DEPARTMENTS, canonical_department
 from .common import _clip_to_field
 
 MAX_PHOTO_BYTES = 6 * 1024 * 1024
@@ -69,7 +71,8 @@ def _fields_from_request(d):
         employee_name=_clip_to_field(WelcomeAboard, 'employee_name', g('employee_name')),
         salutation=_clip_to_field(WelcomeAboard, 'salutation', g('salutation') or 'Mr.'),
         designation=_clip_to_field(WelcomeAboard, 'designation', g('designation')),
-        department=_clip_to_field(WelcomeAboard, 'department', g('department')),
+        department=_clip_to_field(WelcomeAboard, 'department',
+                                  canonical_department(g('department'))),
         location=_clip_to_field(WelcomeAboard, 'location', g('location')),
         reports_to=_clip_to_field(WelcomeAboard, 'reports_to', g('reports_to')),
         effective_date=_parse_date(d.get('effective_date')),
@@ -85,7 +88,6 @@ def _fields_from_request(d):
         email=_clip_to_field(WelcomeAboard, 'email', g('email')),
         mobile=_clip_to_field(WelcomeAboard, 'mobile', g('mobile')),
         hr_buddy=_clip_to_field(WelcomeAboard, 'hr_buddy', g('hr_buddy')),
-        office_city=_clip_to_field(WelcomeAboard, 'office_city', g('office_city') or 'Delhi, India'),
         custom_body=g('custom_body'),
     )
 
@@ -389,6 +391,14 @@ class WelcomeAboardRecipientsView(SessionRequiredAPIView):
         return Response({'results': rows, 'count': len(rows), 'departments': depts})
 
 
+class WelcomeAboardOptionsView(SessionRequiredAPIView):
+    """The fixed lists the form offers. Served rather than duplicated in the
+    frontend so the department list has exactly one definition."""
+
+    def get(self, request):
+        return Response({'departments': DEPARTMENTS})
+
+
 class WelcomeAboardFromCtcView(SessionRequiredAPIView):
     """Candidates already costed in the CTC Calculator, as poster fields.
 
@@ -419,7 +429,7 @@ class WelcomeAboardFromCtcView(SessionRequiredAPIView):
             'employee_code': c.employee_code,
             'employee_name': c.candidate_name,
             'designation': c.designation,
-            'department': c.department,
+            'department': canonical_department(c.department),
             'location': c.work_location,
             'effective_date': c.date_of_joining.isoformat() if c.date_of_joining else '',
         } for c in qs[:60]]

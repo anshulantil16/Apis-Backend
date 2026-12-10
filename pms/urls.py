@@ -11,7 +11,7 @@ from .views import (
     ArrearsPDFView, ArrearsHistoryView, ArrearsDownloadAllView,
     WelcomeAboardPreviewView, WelcomeAboardCreateView, WelcomeAboardSendView,
     WelcomeAboardPDFView, WelcomeAboardHistoryView, WelcomeAboardRecipientsView,
-    WelcomeAboardFromCtcView,
+    WelcomeAboardFromCtcView, WelcomeAboardOptionsView,
 )
 
 urlpatterns = [
@@ -57,6 +57,7 @@ urlpatterns = [
     # tools describe the same joining, so the announcement should not be a
     # retype of the offer.
     path('welcome/from-ctc/',             WelcomeAboardFromCtcView.as_view()),
+    path('welcome/options/',              WelcomeAboardOptionsView.as_view()),
     path('welcome/<int:welcome_id>/send/', WelcomeAboardSendView.as_view()),
     path('welcome/<int:welcome_id>/pdf/',  WelcomeAboardPDFView.as_view()),
 ]

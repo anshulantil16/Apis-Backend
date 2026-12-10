@@ -792,7 +792,8 @@ class WelcomeAboard(models.Model):
     email           = models.CharField(max_length=254, blank=True)
     mobile          = models.CharField(max_length=50, blank=True)
     hr_buddy        = models.CharField(max_length=300, blank=True)
-    office_city     = models.CharField(max_length=120, blank=True, default='Delhi, India')
+    # No office_city column: the footer is the company's identity, the same on
+    # every announcement, and lives as a constant in welcome_aboard.py.
 
     # Replaces the auto-written middle of the announcement when People &
     # Culture need wording the fields cannot express. Kept rather than making
@@ -846,6 +847,5 @@ class WelcomeAboard(models.Model):
             'previous_companies': self.previous_companies,
             'last_domain': self.last_domain, 'last_company': self.last_company,
             'last_role': self.last_role, 'email': self.email, 'mobile': self.mobile,
-            'hr_buddy': self.hr_buddy, 'office_city': self.office_city,
-            'custom_body': self.custom_body,
+            'hr_buddy': self.hr_buddy, 'custom_body': self.custom_body,
         }

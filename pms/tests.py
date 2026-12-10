@@ -663,6 +663,33 @@ class WelcomeAboardAnnouncement(TestCase):
         for leak in ('ctc', 'grade', 'cadre', 'gross_earnings'):
             self.assertNotIn(leak, row, f'{leak} has no business on an announcement')
 
+    def test_the_department_is_normalised_to_the_company_list(self):
+        """Three spellings of one department is how a tool stops being able to
+        answer "who joined Manufacturing this year"."""
+        from pms.welcome_aboard import canonical_department
+        self.assertEqual(canonical_department('EXPORT'), 'Export')
+        self.assertEqual(canonical_department('  people & culture '), 'People & Culture')
+        # Not on the list: kept as typed rather than blanked, because losing
+        # it would be worse than an odd spelling.
+        self.assertEqual(canonical_department('Legal'), 'Legal')
+        r = self.c.post(self.URL, dict(self.full, department='export'))
+        from pms.models import WelcomeAboard
+        self.assertEqual(WelcomeAboard.objects.get(id=r.json()['id']).department, 'Export')
+
+    def test_the_footer_is_the_company_and_not_a_form_field(self):
+        """The same three cells on every announcement, Delhi or plant."""
+        from pms.welcome_aboard import welcome_email_html
+        html = welcome_email_html(dict(self.full, office_city='Somewhere Else'))
+        self.assertIn('Delhi, India', html)
+        self.assertNotIn('Somewhere Else', html)
+
+    def test_the_options_endpoint_is_the_one_copy_of_the_department_list(self):
+        from pms.welcome_aboard import DEPARTMENTS
+        d = self.c.get('/api/pms/welcome/options/').json()
+        self.assertEqual(d['departments'], DEPARTMENTS)
+        self.assertIn('Export', d['departments'])
+        self.assertIn("Director's Office", d['departments'])
+
     def test_a_realistic_announcement_stays_readable(self):
         """The poster's bands are fixed, so a long career shrinks the type
         instead of pushing the footer off the page. That is the right trade

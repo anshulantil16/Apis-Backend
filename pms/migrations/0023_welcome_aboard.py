@@ -42,7 +42,6 @@ class Migration(migrations.Migration):
                 ('email', models.CharField(blank=True, max_length=254)),
                 ('mobile', models.CharField(blank=True, max_length=50)),
                 ('hr_buddy', models.CharField(blank=True, max_length=300)),
-                ('office_city', models.CharField(blank=True, default='Delhi, India', max_length=120)),
                 ('custom_body', models.TextField(blank=True)),
                 ('photo', models.ImageField(blank=True, null=True, upload_to='welcome_aboard/photos/')),
                 ('pdf_file', models.FileField(blank=True, null=True, upload_to='welcome_aboard/')),
