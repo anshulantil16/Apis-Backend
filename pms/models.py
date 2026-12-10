@@ -750,3 +750,102 @@ class ArrearsLetterBatch(models.Model):
 
     def __str__(self):
         return f'Arrears batch {self.batch_id} — {self.processed}/{self.total} ({self.status})'
+
+
+class WelcomeAboard(models.Model):
+    """One new-joiner announcement — the Welcome Aboard poster.
+
+    The fourth Letters Generator table, and the only one whose row is not a
+    document sent TO the person it names. It is an announcement about them,
+    circulated to the company, so what is tracked is different: who it went
+    to and how many, not whether that one employee acknowledged it.
+
+    Deliberately its own table rather than another flavour of WarningLetter or
+    OfferLetter: it carries a photograph, has no salary or incident, and must
+    never appear in an appraisal history or a disciplinary ZIP.
+    """
+    # Explicit AutoField for the same reason as the arrears tables: the live
+    # MySQL schema has int primary keys and a default bigint would not match.
+    id = models.AutoField(primary_key=True)
+
+    employee_code   = models.CharField(max_length=50, blank=True, db_index=True)
+    employee_name   = models.CharField(max_length=200)
+    salutation      = models.CharField(max_length=20, blank=True, default='Mr.')
+    designation     = models.CharField(max_length=200, blank=True)
+    department      = models.CharField(max_length=200, blank=True, db_index=True)
+    location        = models.CharField(max_length=200, blank=True)
+    reports_to      = models.CharField(max_length=300, blank=True)
+    effective_date  = models.DateField(null=True, blank=True)
+    # The date printed on the poster's strip, which is the day it is announced
+    # — not always the day it was generated, and not the joining date.
+    letter_date     = models.DateField()
+
+    qualification   = models.CharField(max_length=300, blank=True)
+    institute       = models.CharField(max_length=300, blank=True)
+    experience_years = models.CharField(max_length=20, blank=True)
+    experience_areas = models.TextField(blank=True)
+    previous_companies = models.TextField(blank=True)
+    last_domain     = models.CharField(max_length=200, blank=True)
+    last_company    = models.CharField(max_length=300, blank=True)
+    last_role       = models.CharField(max_length=300, blank=True)
+
+    email           = models.CharField(max_length=254, blank=True)
+    mobile          = models.CharField(max_length=50, blank=True)
+    hr_buddy        = models.CharField(max_length=300, blank=True)
+    office_city     = models.CharField(max_length=120, blank=True, default='Delhi, India')
+
+    # Replaces the auto-written middle of the announcement when People &
+    # Culture need wording the fields cannot express. Kept rather than making
+    # them edit the generated PDF somewhere else.
+    custom_body     = models.TextField(blank=True)
+
+    photo           = models.ImageField(upload_to='welcome_aboard/photos/', null=True, blank=True)
+    pdf_file        = models.FileField(upload_to='welcome_aboard/', null=True, blank=True)
+
+    # Who it was circulated to. Stored as text rather than a relation: the
+    # list is a historical fact about one send, and must not change when
+    # somebody later leaves the company.
+    recipients      = models.TextField(blank=True)
+    recipient_count = models.IntegerField(default=0)
+    email_sent      = models.BooleanField(default=False)
+    email_sent_at   = models.DateTimeField(null=True, blank=True)
+    error_message   = models.TextField(blank=True)
+    status          = models.CharField(max_length=20, default='pending')  # pending/generated/sent/failed
+
+    created_by      = models.CharField(max_length=254, blank=True)
+    created_at      = models.DateTimeField(auto_now_add=True)
+    updated_at      = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'Welcome Aboard — {self.employee_name} ({self.designation})'
+
+    @property
+    def recipient_list(self):
+        """The stored recipients as a list, for the history view."""
+        return [e.strip() for e in (self.recipients or '').replace(';', ',').split(',')
+                if e.strip()]
+
+    def as_dict(self):
+        """Every field the renderers read, in one place.
+
+        The PDF, the preview and the email all take a plain dict, so a field
+        added to the poster is wired up here once instead of in three call
+        sites that could drift apart.
+        """
+        return {
+            'employee_code': self.employee_code, 'employee_name': self.employee_name,
+            'salutation': self.salutation, 'designation': self.designation,
+            'department': self.department, 'location': self.location,
+            'reports_to': self.reports_to, 'effective_date': self.effective_date,
+            'letter_date': self.letter_date, 'qualification': self.qualification,
+            'institute': self.institute, 'experience_years': self.experience_years,
+            'experience_areas': self.experience_areas,
+            'previous_companies': self.previous_companies,
+            'last_domain': self.last_domain, 'last_company': self.last_company,
+            'last_role': self.last_role, 'email': self.email, 'mobile': self.mobile,
+            'hr_buddy': self.hr_buddy, 'office_city': self.office_city,
+            'custom_body': self.custom_body,
+        }

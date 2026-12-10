@@ -9,6 +9,9 @@ from .views import (
     WarningLetterDownloadAllView,
     ArrearsTemplateView, ArrearsUploadView, ArrearsBatchStatusView,
     ArrearsPDFView, ArrearsHistoryView, ArrearsDownloadAllView,
+    WelcomeAboardPreviewView, WelcomeAboardCreateView, WelcomeAboardSendView,
+    WelcomeAboardPDFView, WelcomeAboardHistoryView, WelcomeAboardRecipientsView,
+    WelcomeAboardFromCtcView,
 )
 
 urlpatterns = [
@@ -42,4 +45,18 @@ urlpatterns = [
     path('warning-letter/history/',   WarningLetterHistoryView.as_view()),
     path('warning-letter/download-all/', WarningLetterDownloadAllView.as_view()),
     path('warning-letter/<int:warning_letter_id>/pdf/', WarningLetterPDFView.as_view()),
+
+    # Welcome Aboard — the new-joiner announcement circulated to the company.
+    # No upload/batch pair here: joiners arrive one at a time and the poster
+    # carries a photograph, which does not travel in a spreadsheet.
+    path('welcome/preview/',              WelcomeAboardPreviewView.as_view()),
+    path('welcome/',                      WelcomeAboardCreateView.as_view()),
+    path('welcome/history/',              WelcomeAboardHistoryView.as_view()),
+    path('welcome/recipients/',           WelcomeAboardRecipientsView.as_view()),
+    # Prefill from a candidate already costed in the CTC Calculator — the two
+    # tools describe the same joining, so the announcement should not be a
+    # retype of the offer.
+    path('welcome/from-ctc/',             WelcomeAboardFromCtcView.as_view()),
+    path('welcome/<int:welcome_id>/send/', WelcomeAboardSendView.as_view()),
+    path('welcome/<int:welcome_id>/pdf/',  WelcomeAboardPDFView.as_view()),
 ]
