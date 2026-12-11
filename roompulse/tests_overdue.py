@@ -146,6 +146,44 @@ class Overdue(TestCase):
     def test_signed_out_is_refused(self):
         self.assertEqual(self.client.get(f'{API}/overdue/').status_code, 401)
 
+    # ── "Got it" ends it for good ──────────────────────────────────────────
+    def ack(self, email, items):
+        with mock.patch('roompulse.overdue.timezone.now', return_value=self.now):
+            r = self.client.post(f'{API}/overdue/ack/', {'items': items},
+                                 content_type='application/json', **auth(email))
+        self.assertEqual(r.status_code, 200)
+        return r.json()['acknowledged']
+
+    def test_got_it_stops_that_request_for_good(self):
+        b = self.make(BookingRequest, KANCHAN, room=self.room, date=at(2026, 12, 20).date(),
+                      start_time='14:00', end_time='15:00', status='pending')
+        self.assertEqual(self.get(PANKAJ), [('booking', b.id)])
+        self.assertEqual(self.ack(PANKAJ, [{'kind': 'booking', 'id': b.id}]), 1)
+        self.assertEqual(self.get(PANKAJ), [])
+        self.now += timedelta(days=5)                     # still unresolved days later
+        self.assertEqual(self.get(PANKAJ), [])
+        self.assertEqual(self.ack(PANKAJ, [{'kind': 'booking', 'id': b.id}]), 0)   # twice is harmless
+
+    def test_got_it_on_one_leaves_a_newer_one_alerting(self):
+        t1 = self.ticket(DEVENDER)
+        self.ack(PANKAJ, [{'kind': 'ticket', 'id': t1.id}])
+        t2 = self.ticket(DEVENDER)
+        self.assertEqual(self.get(PANKAJ), [('ticket', t2.id)])
+
+    def test_one_persons_got_it_silences_nobody_else(self):
+        t = self.ticket(KUNAL)
+        # Pankaj is not told about Kunal's ticket, so his "Got it" records nothing...
+        self.assertEqual(self.ack(PANKAJ, [{'kind': 'ticket', 'id': t.id}]), 0)
+        # ...and Devender, whose alert it is, still gets it.
+        self.assertEqual(self.get(DEVENDER), [('ticket', t.id)])
+
+    def test_got_it_ignores_junk(self):
+        self.assertEqual(self.ack(PANKAJ, [{'kind': 'ticket', 'id': 'x'}, 'nonsense', {}]), 0)
+
+    def test_got_it_signed_out_is_refused(self):
+        r = self.client.post(f'{API}/overdue/ack/', {'items': []}, content_type='application/json')
+        self.assertEqual(r.status_code, 401)
+
     def test_a_second_person_of_the_same_name_is_told_NOTHING(self):
         """The live directory holds both "PRAVEEN SHARMA" and "Praveen Kumar
         Sharma" — two people. Names are matched loosely on purpose, to cope
