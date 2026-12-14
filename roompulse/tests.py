@@ -2168,16 +2168,59 @@ class OneSignInFromTheDashboard(TestCase):
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.json()['email'], 'otp@apisindia.com')
 
-    def test_the_help_desk_token_wins_where_both_are_sent(self):
-        """A browser can carry both. The one minted here is the specific
-        claim, so it is the one answered -- otherwise opening Help Desk in a
-        tab where you had signed in as somebody else would quietly switch
-        who you are."""
+    def test_your_own_help_desk_token_still_answers(self):
+        """Signed in at both doors as yourself: nothing changes, and in
+        particular the OTP token is still the one used, so a session minted
+        before any of this keeps working."""
+        AdminUser.objects.create(email='both@apisindia.com', name='Both', scope='admin')
+        c = self._portal('both@apisindia.com')
+        r = c.get(f'{API}/me/', HTTP_X_ADMINPULSE_SESSION=issue_session('both@apisindia.com'))
+        self.assertEqual(r.json()['email'], 'both@apisindia.com')
+        self.assertEqual(r.json()['role'], 'admin')
+
+    def test_a_colleagues_leftover_session_never_outranks_the_dashboard(self):
+        """THE SHARED LAPTOP.
+
+        A Help Desk sign-in lives in the browser for twelve hours. The next
+        person to use that machine signs in to the dashboard as themselves --
+        and used to be shown the previous person's name, tickets and queue,
+        with anything they then raised going out under that name.
+
+        The Help Desk token was answered first, on the reasoning that it was
+        the more specific claim. On a shared machine that is exactly wrong:
+        the dashboard session is the one being opened and the one proven more
+        recently. A token naming somebody else is a leftover.
+        """
         AdminUser.objects.create(email='desk2@apisindia.com', name='Desk2', scope='admin')
         c = self._portal('plain@apisindia.com')
         r = c.get(f'{API}/me/', HTTP_X_ADMINPULSE_SESSION=issue_session('desk2@apisindia.com'))
-        self.assertEqual(r.json()['email'], 'desk2@apisindia.com')
-        self.assertEqual(r.json()['role'], 'admin')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['email'], 'plain@apisindia.com')
+        self.assertEqual(r.json()['role'], 'employee')
+
+    def test_a_leftover_session_is_not_handed_to_somebody_without_the_tile(self):
+        """And the answer is nobody, not the colleague.
+
+        Identity is settled before the Help Desk grant is looked at, so
+        somebody signed in to the dashboard without that grant, on a machine
+        carrying a colleague's leftover session, is asked to sign in. If the
+        grant were checked first the leftover would be answered instead, and
+        the one case this is all about would be the one it still got wrong.
+        """
+        AdminUser.objects.create(email='desk3@apisindia.com', name='Desk3', scope='admin')
+        c = self._portal('untiled@apisindia.com', apps=())
+        r = c.get(f'{API}/me/', HTTP_X_ADMINPULSE_SESSION=issue_session('desk3@apisindia.com'))
+        self.assertEqual(r.status_code, 401, r.content)
+
+    def test_an_otp_session_alone_is_untouched_by_any_of_this(self):
+        """No dashboard session in the request at all -- somebody who opened
+        Help Desk directly. The rule above must not reach them."""
+        AdminUser.objects.create(email='direct@apisindia.com', name='Direct', scope='it_support')
+        r = self.c.get(f'{API}/me/',
+                       HTTP_X_ADMINPULSE_SESSION=issue_session('direct@apisindia.com'))
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['email'], 'direct@apisindia.com')
+        self.assertEqual(r.json()['role'], 'it_support')
 
     def test_a_stranger_is_still_a_stranger(self):
         self.assertEqual(self.c.get(f'{API}/me/').status_code, 401)

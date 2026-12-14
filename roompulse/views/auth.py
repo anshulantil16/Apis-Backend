@@ -50,6 +50,33 @@ def issue_session(email):
     return token
 
 
+def portal_identity(request):
+    """-> who the intranet says is behind this request, grant or no grant.
+
+    Deliberately separate from portal_session_email() below: this answers
+    "who is signed in to the dashboard", which is a question about identity,
+    while that one answers "may this person open Help Desk", which is a
+    question about access. session_email() needs the first on its own -- see
+    the stale-session rule there.
+
+    Some Help Desk code answers a stand-in request rather than a real one --
+    Ask APIS builds one out of the few fields the views read
+    (`assistant._as_request`). Such a request carries no headers at all
+    beyond the Help Desk token, so there is no intranet session behind it by
+    construction, and asking for one must not be how the endpoint fails.
+    """
+    if not hasattr(request, 'META'):
+        return ''
+    try:
+        from accounts.auth import current_session
+    except Exception:          # accounts not installed in some future split
+        return ''
+    session = current_session(request)
+    if not session:
+        return ''
+    return (session.user.email or '').strip().lower()
+
+
 def portal_session_email(request):
     """-> the intranet sign-in behind this request, or '' if there is none.
 
@@ -91,21 +118,49 @@ def session_email(request):
     Read from a header, never from the body: a body field is something the
     caller is telling us, and identity cannot be one of those.
 
-    Two headers can carry it. Help Desk's own token, minted at OTP
-    verification, is tried first and wins where it is present -- a session
-    already signed in keeps working exactly as it did. Failing that, the
-    intranet's own Bearer token is accepted; see portal_session_email().
+    Two headers can carry it -- Help Desk's own token, minted at OTP
+    verification, and the intranet's own Bearer session
+    (see portal_session_email).
+
+    **Where they disagree, the intranet wins.** The Help Desk token used to,
+    on the reasoning that it was the more specific claim; on a shared laptop
+    that is precisely wrong. A Help Desk sign-in lives in the browser for
+    twelve hours, so the next person to use that machine signs in to the
+    dashboard as themselves and Help Desk still answers as whoever used it
+    before -- their tickets, their queue, their name on anything raised. That
+    is not a stale cache, it is the wrong person.
+
+    So the dashboard session is the one that decides. It is the session the
+    page is being opened inside, and it was proven more recently than the
+    token sitting in local storage. A Help Desk token naming somebody else is
+    treated as what it is -- a leftover -- and ignored.
+
+    Note the order of the two portal calls: identity is settled BEFORE the
+    Help Desk tile is consulted. Somebody signed in to the dashboard without
+    that grant, on a machine carrying a colleague's leftover Help Desk
+    session, gets nothing and is asked to sign in -- never the colleague.
     """
     token = (request.headers.get('X-AdminPulse-Session') or '').strip()
     bearer = ''
     auth = (request.headers.get('Authorization') or '').strip()
     if auth.lower().startswith('bearer '):
         bearer = auth[7:].strip()
+
+    helpdesk = ''
     for candidate in (token, bearer):
         if candidate:
-            email = cache.get(_SESSION_PREFIX + candidate)
-            if email:
-                return email
+            found = cache.get(_SESSION_PREFIX + candidate)
+            if found:
+                helpdesk = found
+                break
+
+    who = portal_identity(request)
+    if not who:
+        return helpdesk            # no dashboard session: pure OTP, unchanged
+    if helpdesk and helpdesk == who:
+        return helpdesk            # same person, own token: unchanged
+    # Either no Help Desk token, or one belonging to somebody else. The
+    # dashboard decides -- and only if Help Desk is granted to them.
     return portal_session_email(request)
 
 
