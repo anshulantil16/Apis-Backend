@@ -61,7 +61,13 @@ def _email_for(token):
 def _as_request(data, token):
     """What the Help Desk's views read off a request, and nothing else."""
     return SimpleNamespace(data=data, headers={'X-AdminPulse-Session': token} if token else {},
-                           query_params={}, FILES=MultiValueDict())
+                           query_params={}, FILES=MultiValueDict(),
+                           # Empty, not absent: an Ask APIS caller proved who
+                           # they are with a code sent to their own address,
+                           # so there is no intranet session behind this and
+                           # anything looking for one must find nothing
+                           # rather than an object with no META to read.
+                           META={})
 
 
 class AssistantVerifyView(HelpDeskAPIView):

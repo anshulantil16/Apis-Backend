@@ -121,9 +121,28 @@ for anything added here:
   whose grant meant nothing. Anyone without it still has the OTP screen, so
   nobody loses access — they just do not get in on an ungranted tile.
 
-Where a browser carries both, the Help Desk token wins: it is the specific
-claim, and the alternative is that opening Help Desk in a tab silently
-switches who you are.
+**Where a browser carries both and they disagree, the intranet wins.** This
+was the other way round at first -- the Help Desk token was the more specific
+claim -- and it was wrong on a shared laptop, which is most of the plants. A
+Help Desk sign-in lives in the browser for twelve hours, so the next person
+signed in to the dashboard as themselves and Help Desk still answered as
+whoever had used the machine before: their name, their tickets, their queue,
+and anything raised going out under their name. The dashboard session is the
+one the page is being opened inside and the one proven most recently, so a
+Help Desk token naming somebody else is a leftover and is ignored.
+
+Identity is settled by `auth.portal_identity` **before** the Help Desk grant
+is consulted. Somebody on the dashboard without that grant, on a machine
+carrying a colleague's leftover session, is asked to sign in -- never handed
+the colleague. Checking the grant first would get exactly the case this is
+about wrong.
+
+`portal_identity` returns `''` for a request with no `META`: Ask APIS answers
+a stand-in request (`assistant._as_request`), and looking for an intranet
+session must not be how an endpoint 500s.
+
+The frontend reconciles on every open rather than only when no session exists
+-- see `ensureSession` in `HelpDeskShared.tsx`.
 
 **Every Help Desk view inherits `HelpDeskAPIView` (`roompulse/api_base.py`),
 not `APIView`.** It turns DRF's authentication off for these endpoints.
