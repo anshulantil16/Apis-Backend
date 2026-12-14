@@ -47,6 +47,7 @@ SHEET = [
     ['C000302', 'Three Days Out', 'Agra', 'B2C', 'GT SS', '01-01-26', '17-12-26'],
     ['C000303', 'Excel Date Ltd', 'Agra', 'B2C', 'GT SS', None, datetime(2026, 12, 16)],
     ['C000304', 'Bad Date Co', 'Agra', 'B2C', 'GT SS', None, 'soon'],
+    ['C000305', 'No Licence Ltd', 'Agra', 'B2C', 'GT SS', None, None],
 ]
 
 
@@ -72,10 +73,12 @@ class FssaiReminders(TestCase):
         d = r.json()
         self.assertEqual(d['uploaded']['rows'], 6)
         self.assertEqual(d['uploaded']['skipped'], 1)          # "soon" reported, not guessed
+        self.assertEqual(d['uploaded']['blank'], 1)            # no licence on record
         self.assertEqual([x['code'] for x in d['expired']], ['C000201'])
         # today, +1, +2 are in; +3 is not
         self.assertEqual([x['code'] for x in d['expiring']], ['C000301', 'C000300', 'C000303'])
         self.assertIn('EXPIRING IN 2 DAYS', d['preview']['text'])
+        self.assertIn('<table', d['preview']['html'])
         self.assertIn('C000201 | P M G Enterprises | 04-09-2026', d['preview']['text'])
 
     def test_a_new_upload_replaces_the_list(self, _):

@@ -51,8 +51,10 @@ def _state(user):
     expired, expiring = fssai.due(today)
     expired, expiring = list(expired), list(expiring)
     first = (cfg.recipients or [{'name': ''}])[0]
-    subject, text, _ = fssai.build_mail(first.get('name', ''), today, expired, expiring,
-                                        cfg.signed_by or user.name)
+    subject, text, html = fssai.build_mail(first.get('name', ''), today, expired, expiring,
+                                           cfg.signed_by or user.name)
+    from django.conf import settings
+    sender = settings.OFFER_LETTER_EMAIL_HOST_USER or settings.DEFAULT_FROM_EMAIL
     return {
         'today': fssai.dmy(today),
         'warnDays': fssai.WARN_DAYS,
@@ -67,7 +69,10 @@ def _state(user):
         },
         'expired': [_row(c) for c in expired],
         'expiring': [_row(c) for c in expiring],
-        'preview': {'subject': subject, 'text': text},
+        'preview': {'subject': subject, 'text': text, 'html': html, 'from': sender,
+                    'to': first.get('email', ''), 'toName': first.get('name', '')},
+        # No mail account on this machine: sends are written to files, not mailed.
+        'devOnly': bool(getattr(settings, 'EMAIL_DEV_ONLY', False)),
         'lastAuto': next((_log(lg) for lg in FssaiMailLog.objects.filter(kind='auto')[:1]), None),
     }
 
@@ -99,7 +104,7 @@ class FssaiUploadView(SessionRequiredAPIView):
         if f.size > MAX_UPLOAD_BYTES:
             return Response({'error': 'That file is over 10 MB.'}, status=400)
         try:
-            rows, problems = fssai.read_sheet(f)
+            rows, problems, blank = fssai.read_sheet(f)
         except ValueError as e:
             return Response({'error': str(e)}, status=400)
         if not rows:
@@ -120,11 +125,12 @@ class FssaiUploadView(SessionRequiredAPIView):
             cfg.save()
 
         log_activity(user, 'created', summary=f'FSSAI customer list uploaded ({len(rows)} rows)',
-                     detail={'file': f.name, 'rows': len(rows), 'skipped': len(problems)},
+                     detail={'file': f.name, 'rows': len(rows), 'skipped': len(problems),
+                             'no_end_date': blank},
                      request=request, object_type='fssai_customers')
         out = _state(user)
         out['uploaded'] = {'rows': len(rows), 'skipped': len(problems),
-                           'problems': problems[:50]}
+                           'problems': problems[:50], 'blank': blank}
         return Response(out)
 
 

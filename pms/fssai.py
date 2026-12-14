@@ -83,10 +83,12 @@ def parse_date(v):
 
 
 def read_sheet(fileobj):
-    """(rows, problems) from an uploaded .xlsx.
+    """(rows, problems, blank) from an uploaded .xlsx.
 
     rows are dicts keyed like _HEADERS. problems are short strings naming the
-    sheet row and what was wrong with it. Raises ValueError when the file as a
+    sheet row whose end date is there but is not a date. blank counts the
+    customers with no end date at all - most of the ERP list has no FSSAI
+    licence recorded, which is not an error in the sheet. Raises ValueError when the file as a
     whole cannot be used (not a workbook, headers missing).
     """
     import openpyxl
@@ -114,7 +116,7 @@ def read_sheet(fileobj):
             raise ValueError('Could not find the header row. The sheet needs at least '
                              '"No.", "Name" and "FSSAI License End Date".')
 
-        rows, problems = [], []
+        rows, problems, blank = [], [], 0
         for i, row in enumerate(it, start=header_row + 1):
             def cell(key):
                 j = cols.get(key)
@@ -124,7 +126,11 @@ def read_sheet(fileobj):
             name = str(cell('name') or '').strip()
             if not code and not name:
                 continue
-            end = parse_date(cell('end_date'))
+            raw_end = cell('end_date')
+            if raw_end is None or str(raw_end).strip() in ('', '-'):
+                blank += 1
+                continue
+            end = parse_date(raw_end)
             if end is None:
                 problems.append(f'Row {i} ({code or name}): end date '
                                 f'"{cell("end_date") or "blank"}" is not a date')
@@ -139,7 +145,7 @@ def read_sheet(fileobj):
             })
             if len(rows) > MAX_ROWS:
                 raise ValueError(f'More than {MAX_ROWS:,} customers - is this the right file?')
-        return rows, problems
+        return rows, problems, blank
     finally:
         wb.close()
 
@@ -215,11 +221,24 @@ def build_mail(name, today, expired, expiring, signed_by):
     return subject, text, html
 
 
+def dev_mail_dir():
+    """Where a machine with no mail account writes the mails instead."""
+    import os
+    import tempfile
+    return os.path.join(tempfile.gettempdir(), 'apis_dev_mail')
+
+
 def _connection():
     """The HR letters account, as the other letters use."""
     from django.core.mail import get_connection
     if getattr(settings, 'EMAIL_DEV_ONLY', False):
-        return get_connection()  # console backend locally with no mail account
+        # No mail account on this machine. The console backend would print the
+        # mail, but a Windows console cannot encode the status emoji and the
+        # send fails, so write each mail to a file outside the repo instead.
+        if settings.EMAIL_BACKEND.endswith('locmem.EmailBackend'):
+            return get_connection()  # tests
+        return get_connection('django.core.mail.backends.filebased.EmailBackend',
+                              file_path=dev_mail_dir())
     return get_connection(
         host=settings.EMAIL_HOST, port=settings.EMAIL_PORT,
         username=settings.OFFER_LETTER_EMAIL_HOST_USER,
