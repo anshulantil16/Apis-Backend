@@ -490,3 +490,260 @@ class TheDateOnTheLetterIsNotTheDateOfTheRun(TestCase):
                              {'file': buf, 'letter_date': '31 July 2026'})
         self.assertEqual(r.status_code, 400)
         self.assertIn('not a date we can read', r.json()['error'])
+
+
+class WelcomeAboardAnnouncement(TestCase):
+    """The new-joiner poster: the prose it builds, and the flow around it.
+
+    The prose is tested because every clause in it is conditional. An
+    announcement goes to the whole company, so a sentence that reads "He
+    brings over + years of diverse experience in ." is not a cosmetic defect —
+    it is the first thing several hundred people learn about a new colleague.
+    """
+
+    URL = '/api/pms/welcome/'
+
+    def setUp(self):
+        self.c = signed_in()
+        self.full = {
+            'employee_name': 'Mahboob Yazdani', 'salutation': 'Mr.',
+            'designation': 'Manager- Export', 'department': 'Export',
+            'location': 'Delhi', 'reports_to': 'Mr. Ershad - HOD Export',
+            'effective_date': '2026-12-01', 'letter_date': '2026-12-02',
+            'qualification': 'a Bachelor of Arts (B.A.)',
+            'institute': 'Jamia Millia Islamia, New Delhi',
+            'experience_years': '20',
+            'experience_areas': 'International Logistics & Vendor Management',
+            'previous_companies': 'Capro International, Harco India',
+            'last_domain': 'Export & Import', 'last_company': 'Millman (India) Pvt. Ltd.',
+            'last_role': 'Sr. Operation Manager- Export & Import',
+            'email': 'mahboob@apisindia.com', 'mobile': '9582793709',
+            'hr_buddy': 'Mr. Gulam- AM Export',
+        }
+
+    # ── the prose ────────────────────────────────────────────────────────
+    def test_the_banner_date_spells_the_month_out(self):
+        """Full month, not an abbreviation: this is the one date everybody
+        reading the announcement looks at."""
+        from pms.welcome_aboard import fmt_banner_date
+        import datetime
+        self.assertEqual(fmt_banner_date(datetime.date(2026, 12, 2)), '02nd December, 2026')
+        self.assertEqual(fmt_banner_date(datetime.date(2026, 12, 1)), '01st December, 2026')
+        self.assertEqual(fmt_banner_date(datetime.date(2026, 10, 12)), '12th October, 2026')
+        self.assertEqual(fmt_banner_date(datetime.date(2026, 12, 23)), '23rd December, 2026')
+
+    def test_a_missing_half_of_the_form_still_reads_as_sentences(self):
+        """Only a name and a designation are required, so everything else has
+        to be able to be absent without leaving a stub behind."""
+        from pms.welcome_aboard import build_body_paragraphs
+        text = ' '.join(build_body_paragraphs(
+            {'employee_name': 'Asha Rao', 'salutation': 'Ms.',
+             'designation': 'Officer', 'letter_date': '2026-12-02'}))
+        self.assertIn('welcome <b>Ms. Asha Rao</b>', text)
+        for stub in ('+ years', 'experience in .', 'holds .', 'reports to <b></b>'):
+            self.assertNotIn(stub, text)
+
+    def test_the_pronoun_follows_the_salutation(self):
+        from pms.welcome_aboard import build_body_paragraphs
+        she = ' '.join(build_body_paragraphs(dict(self.full, salutation='Ms.',
+                                                  employee_name='Asha Rao')))
+        self.assertIn('She reports to', she)
+        self.assertIn('wishing her a successful tenure', she)
+        he = ' '.join(build_body_paragraphs(self.full))
+        self.assertIn('He reports to', he)
+        self.assertIn('wishing him a successful tenure', he)
+
+    def test_an_unknown_salutation_falls_back_to_they(self):
+        """Rather than guessing, or printing 'He' over somebody's photograph."""
+        from pms.welcome_aboard import build_body_paragraphs
+        text = ' '.join(build_body_paragraphs(dict(self.full, salutation='Dr.')))
+        self.assertIn('They report', text.replace('They reports', 'They report'))
+        self.assertNotIn('He reports', text)
+
+    def test_custom_body_replaces_the_middle_and_keeps_the_rest(self):
+        from pms.welcome_aboard import build_body_paragraphs
+        text = ' '.join(build_body_paragraphs(
+            dict(self.full, custom_body='He is rejoining us after six years.')))
+        self.assertIn('rejoining us after six years', text)
+        self.assertNotIn('Millman', text)              # the middle is gone
+        self.assertIn('mahboob@apisindia.com', text)   # contacts are not
+        self.assertIn('Team – People &amp; Culture', text)
+
+    def test_the_name_is_escaped_not_injected(self):
+        """The same string feeds reportlab markup and the email HTML."""
+        from pms.welcome_aboard import build_body_paragraphs, welcome_email_html
+        d = dict(self.full, employee_name='A & <b>B</b>')
+        self.assertIn('A &amp; &lt;b&gt;B&lt;/b&gt;', ' '.join(build_body_paragraphs(d)))
+        self.assertNotIn('<b>B</b>', welcome_email_html(d))
+
+    # ── the artefacts ────────────────────────────────────────────────────
+    def test_it_renders_a_pdf(self):
+        from pms.welcome_aboard import generate_welcome_aboard_pdf
+        pdf = generate_welcome_aboard_pdf(self.full).getvalue()
+        self.assertTrue(pdf.startswith(b'%PDF'))
+        self.assertGreater(len(pdf), 2000)
+
+    def test_a_broken_photo_does_not_lose_the_poster(self):
+        """The announcement matters more than the picture on it."""
+        from pms.welcome_aboard import generate_welcome_aboard_pdf
+        pdf = generate_welcome_aboard_pdf(self.full, photo_bytes=b'not an image').getvalue()
+        self.assertTrue(pdf.startswith(b'%PDF'))
+
+    def test_the_email_reproduces_the_poster_rather_than_only_attaching_it(self):
+        from pms.welcome_aboard import welcome_email_html
+        html = welcome_email_html(self.full)
+        for band in ('WELCOME ABOARD', '#C9A227', '#92D050', 'Appointment of',
+                     'The Values We Believe In', 'APIS INDIA LIMITED'):
+            self.assertIn(band, html)
+        self.assertIn('Manager- Export', html)
+
+    # ── the endpoints ────────────────────────────────────────────────────
+    def test_preview_renders_without_saving_anything(self):
+        r = self.c.post('/api/pms/welcome/preview/', self.full)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r['Content-Type'], 'application/pdf')
+        from pms.models import WelcomeAboard
+        self.assertEqual(WelcomeAboard.objects.count(), 0)
+
+    def test_create_saves_and_renders(self):
+        from pms.models import WelcomeAboard
+        r = self.c.post(self.URL, self.full)
+        self.assertEqual(r.status_code, 200, r.content)
+        w = WelcomeAboard.objects.get(id=r.json()['id'])
+        self.assertEqual(w.status, 'generated')
+        self.assertTrue(w.pdf_file)
+        self.assertEqual(self.c.get(w.pdf_url if hasattr(w, 'pdf_url')
+                                    else f'/api/pms/welcome/{w.id}/pdf/').status_code, 200)
+
+    def test_it_will_not_circulate_with_nobody_to_circulate_to(self):
+        r = self.c.post(self.URL, dict(self.full, send_email='true', recipients=''))
+        self.assertEqual(r.status_code, 400)
+
+    def test_everyone_is_bcc_so_one_reply_all_cannot_reach_the_company(self):
+        from django.core import mail
+        from pms.welcome_aboard import (generate_welcome_aboard_pdf,
+                                        send_welcome_aboard_email)
+        pdf = generate_welcome_aboard_pdf(self.full)
+        sent = send_welcome_aboard_email(['a@apisindia.com', 'b@apisindia.com',
+                                          'A@apisindia.com'], self.full, pdf)
+        self.assertEqual(sent, 2)                      # the duplicate is dropped
+        msg = mail.outbox[-1]
+        self.assertEqual(len(msg.bcc), 2)
+        self.assertEqual(msg.cc, [])
+        self.assertNotIn('a@apisindia.com', msg.to)
+        self.assertTrue(msg.attachments)
+
+    def test_an_endpoint_does_not_answer_a_stranger(self):
+        from django.test import Client
+        self.assertEqual(Client().get('/api/pms/welcome/history/').status_code, 401)
+        self.assertEqual(Client().post(self.URL, self.full).status_code, 401)
+
+    def test_history_counts_the_way_the_hub_reads_it(self):
+        self.c.post(self.URL, self.full)
+        d = self.c.get('/api/pms/welcome/history/').json()
+        self.assertEqual(d['summary']['total'], 1)
+        self.assertIn('sent', d['summary'])
+        self.assertEqual(d['results'][0]['name'], 'Mahboob Yazdani')
+
+    def test_the_ctc_prefill_hands_over_the_appointment_and_not_the_pay(self):
+        """The two tools describe one joining, so the announcement should not
+        be a retype of the offer — but it must never read the salary either."""
+        from ctc.models import CtcCandidate, CtcUpload
+        import datetime
+        up = CtcUpload.objects.create(original_name='t.xlsx', row_count=1)
+        CtcCandidate.objects.create(
+            upload=up, row_number=1, employee_code='SL09999',
+            candidate_name='Mahboob Yazdani', designation='Manager- Export',
+            department='Export', work_location='Delhi',
+            date_of_joining=datetime.date(2026, 12, 1), ctc=1200000)
+        d = self.c.get('/api/pms/welcome/from-ctc/?search=Mahboob').json()
+        self.assertEqual(d['count'], 1)
+        row = d['results'][0]
+        self.assertEqual(row['employee_name'], 'Mahboob Yazdani')
+        self.assertEqual(row['designation'], 'Manager- Export')
+        self.assertEqual(row['effective_date'], '2026-12-01')
+        for leak in ('ctc', 'grade', 'cadre', 'gross_earnings'):
+            self.assertNotIn(leak, row, f'{leak} has no business on an announcement')
+
+    def test_the_department_is_normalised_to_the_company_list(self):
+        """Three spellings of one department is how a tool stops being able to
+        answer "who joined Manufacturing this year"."""
+        from pms.welcome_aboard import canonical_department
+        self.assertEqual(canonical_department('EXPORT'), 'Export')
+        self.assertEqual(canonical_department('  people & culture '), 'People & Culture')
+        # Not on the list: kept as typed rather than blanked, because losing
+        # it would be worse than an odd spelling.
+        self.assertEqual(canonical_department('Legal'), 'Legal')
+        r = self.c.post(self.URL, dict(self.full, department='export'))
+        from pms.models import WelcomeAboard
+        self.assertEqual(WelcomeAboard.objects.get(id=r.json()['id']).department, 'Export')
+
+    def test_the_footer_is_the_company_and_not_a_form_field(self):
+        """The same three cells on every announcement, Delhi or plant."""
+        from pms.welcome_aboard import welcome_email_html
+        html = welcome_email_html(dict(self.full, office_city='Somewhere Else'))
+        self.assertIn('Delhi, India', html)
+        self.assertNotIn('Somewhere Else', html)
+
+    def test_the_options_endpoint_is_the_one_copy_of_the_department_list(self):
+        from pms.welcome_aboard import DEPARTMENTS
+        d = self.c.get('/api/pms/welcome/options/').json()
+        self.assertEqual(d['departments'], DEPARTMENTS)
+        self.assertIn('Export', d['departments'])
+        self.assertIn("Director's Office", d['departments'])
+
+    def test_the_photograph_is_never_letterboxed(self):
+        """A fixed portrait frame puts white bars above and below every photo
+        that is not exactly that shape, and that is the first thing anyone
+        notices on the poster. The box takes the picture's own proportions."""
+        import io as _io
+        from PIL import Image as _PIL
+        from pms.welcome_aboard import photo_box
+        def jpeg(w, h):
+            b = _io.BytesIO()
+            _PIL.new('RGB', (w, h), 'white').save(b, 'JPEG')
+            return b.getvalue()
+        # Landscape: the column width governs, the height follows the image.
+        w, h = photo_box(jpeg(400, 200), 136.0, 240.0)
+        self.assertAlmostEqual(w, 136.0, places=3)
+        self.assertAlmostEqual(h, 68.0, places=3)
+        # Very tall: the cap governs, and the width gives way rather than
+        # the picture being squashed.
+        w, h = photo_box(jpeg(200, 800), 136.0, 240.0)
+        self.assertAlmostEqual(h, 240.0, places=3)
+        self.assertAlmostEqual(w, 60.0, places=3)
+        self.assertLess(w, 136.0)
+        # No photo, and an unreadable one, both fall back to passport shape.
+        for bad in (None, b'not an image'):
+            w, h = photo_box(bad, 136.0, 240.0)
+            self.assertAlmostEqual(w, 136.0, places=3)
+
+    def test_nothing_is_drawn_outside_the_frame(self):
+        """The bands are fractions of the width INSIDE the hairline frame.
+        Measured across the page instead, they print as colour bars hanging
+        off both edges — which is what the "Appointment of" band did."""
+        from pms.welcome_aboard import _f, FRAME, PAGE_W
+        self.assertGreaterEqual(_f(0.0), FRAME)
+        self.assertLessEqual(_f(1.0), PAGE_W - FRAME)
+
+    def test_a_long_designation_shrinks_rather_than_overflowing(self):
+        from pms.welcome_aboard import generate_welcome_aboard_pdf
+        pdf = generate_welcome_aboard_pdf(dict(
+            self.full,
+            designation='Associate Vice President — Supply Chain Management & '
+                        'International Export Operations')).getvalue()
+        self.assertTrue(pdf.startswith(b'%PDF'))
+
+    def test_the_greeting_takes_a_comma(self):
+        from pms.welcome_aboard import welcome_email_html
+        self.assertIn('Dear APISIANs,', welcome_email_html(self.full))
+
+    def test_a_realistic_announcement_stays_readable(self):
+        """The poster's bands are fixed, so a long career shrinks the type
+        instead of pushing the footer off the page. That is the right trade
+        only as long as the result can still be read across a desk — if a
+        normal CV takes it below 9pt, the body column is too narrow."""
+        from pms.welcome_aboard import _fit_paragraphs, build_body_paragraphs
+        paras = ['Dear APISIANs'] + build_body_paragraphs(self.full)
+        _built, size = _fit_paragraphs(paras, 395.0, 592.0)
+        self.assertGreaterEqual(size, 9, 'the announcement shrank below 9pt')

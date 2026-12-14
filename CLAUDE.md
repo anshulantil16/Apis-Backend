@@ -852,3 +852,42 @@ company identifier.
 Known gap: the 45 employees with no email address cannot sign in, so a wish
 sent to one of them is recorded and never read. The button is still offered,
 because they are on the card and the sender's intent is real.
+
+## Never ask the database what day it is — MySQL here has no timezone tables
+
+`CONVERT_TZ` returns **NULL** on both MySQL installs. Verified on the live
+portal: `connection.mysql_server_data['has_zoneinfo_database']` is `False`,
+because `mysql_tzinfo_to_sql` was never run. NULL is not an error — it
+matches no filter, raises nothing, and logs nothing.
+
+So these two compile to a query that silently counts zero, forever:
+
+```python
+qs.annotate(day=TruncDate('created_at', tzinfo=IST))   # NO
+qs.filter(created_at__date=today)                      # NO
+```
+
+Both read correctly on a developer's SQLite and return 0 on every server.
+The Sign-ins page shipped this way and told the company nobody had signed
+in for a month while 233 sessions sat in the table; the Help Desk overview
+reported 0 tickets raised today, every day. Neither looked broken, which is
+what makes this worth a section.
+
+Use a datetime range against an IST midnight boundary instead:
+
+```python
+from config.tz import ist_day_start
+qs.filter(created_at__gte=ist_day_start(day),
+          created_at__lt=ist_day_start(day + timedelta(days=1)))
+```
+
+A plain datetime comparison means the same thing on SQLite and MySQL, with
+or without the zone tables. Where a query needs grouping by day, pull the
+window once and bucket it in Python with `timezone.localtime(x, IST).date()`.
+
+**Loading the zone tables is not the fix.** It needs DB root, has to be done
+on all three installs and again on any new one, and leaves the trap armed
+for whoever writes the next date query. The test to write is that the
+generated SQL converts no zones at all — SQLite has no such gap, so that
+invariant is the only part of this testable from a developer machine. See
+`AdminLoginStatsTests.test_it_never_asks_the_DATABASE_to_convert_time_zones`.

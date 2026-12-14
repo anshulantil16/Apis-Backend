@@ -1,12 +1,13 @@
 """Help Desk requests still not done after 2 working days, shown to the
 person one step above whoever is handling them.
 
-    GET /api/roompulse/overdue/  -> {'items': [...]}  (oldest first)
+    GET  /api/roompulse/overdue/      -> {'items': [...]}  (oldest first)
+    POST /api/roompulse/overdue/ack/  {items: [{kind, id}]}  -- "Got it"
 
-Nothing is stored. The list is worked out each time it is asked for, so a
-request drops off it the moment it is resolved, and it shows again on every
-refresh or sign-in until then -- which is what "Got it" on the popup relies
-on: it closes the popup for now, it does not hide the request.
+The list is worked out each time it is asked for, so a request drops off it
+the moment it is resolved. Until then it shows on every refresh or sign-in
+-- until the person clicks "Got it". That is recorded (OverdueAck, per
+person, per request) and the request is never alerted to them again.
 
 What counts, at HO and at Plant:
   - room bookings still pending (bookings are HO only),
@@ -39,7 +40,7 @@ from rest_framework.views import APIView
 
 from accounts.models import PortalUser
 
-from .models import AdminUser, BookingRequest, ResourceRequest, SupportTicket
+from .models import AdminUser, BookingRequest, OverdueAck, ResourceRequest, SupportTicket
 from .notice_store import NOUN, what
 from .people import name_map
 from .views.perms import actor_role, require_signed_in
@@ -213,9 +214,14 @@ def overdue(viewer_email, now=None):
     people = desk_people()
     picked = {a.email.lower(): a.manager_email.lower() for a in
               AdminUser.objects.exclude(manager_email='').only('email', 'manager_email')}
+    # Requests this person has already clicked "Got it" on: never again.
+    acked = set(OverdueAck.objects.filter(viewer_email=viewer_email)
+                .values_list('kind', 'object_id'))
     owners = {}
     rows = []
     for kind, location, obj in late:
+        if (kind, obj.id) in acked:
+            continue
         handler = names.get((obj.assigned_to_email or '').lower()) or obj.assigned_to_name or ''
         handler_email = (obj.assigned_to_email or '').strip().lower()
         if handler_email in picked:
@@ -259,3 +265,31 @@ class OverdueListView(APIView):
             return err
         _, email = actor_role(request)
         return Response({'items': overdue(email)})
+
+
+class OverdueAckView(APIView):
+    """POST {items: [{kind, id}]} -- "Got it" on the overdue popup.
+
+    The viewer comes from the Help Desk session, never the body. Only
+    requests that are on the viewer's OWN overdue list right now are
+    recorded; anything else in the body is ignored, so nobody can write rows
+    about requests that are not theirs."""
+    def post(self, request):
+        if (err := require_signed_in(request)):
+            return err
+        _, email = actor_role(request)
+        email = (email or '').strip().lower()
+        if not email:
+            return Response({'acknowledged': 0})
+        asked = set()
+        for it in (request.data.get('items') or [])[:200]:
+            try:
+                asked.add((str(it.get('kind')), int(it.get('id'))))
+            except (AttributeError, TypeError, ValueError):
+                continue
+        mine = {(r['kind'], r['id']) for r in overdue(email)}
+        n = 0
+        for kind, oid in asked & mine:
+            _, made = OverdueAck.objects.get_or_create(viewer_email=email, kind=kind, object_id=oid)
+            n += made
+        return Response({'acknowledged': n})

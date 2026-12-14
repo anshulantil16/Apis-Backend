@@ -606,3 +606,25 @@ class HelpDeskNotice(models.Model):
 
     def __str__(self):
         return f'{self.title} -> {self.recipient_email}'
+
+
+class OverdueAck(models.Model):
+    """Somebody clicked "Got it" on a not-resolved-in-2-days alert
+    (overdue.py). That request is then never alerted to THEM again -- not on
+    refresh, not on another browser, not at the next sign-in. Kept per
+    person, so one manager's "Got it" silences nobody else's.
+
+    Only requests that were on that person's own overdue list when they
+    clicked are ever recorded (OverdueAckView checks), so nobody can write
+    rows about requests that are not theirs to be told about."""
+    viewer_email = models.EmailField()
+    kind         = models.CharField(max_length=20, choices=HelpDeskNotice.KINDS)
+    object_id    = models.IntegerField()
+    acked_at     = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['viewer_email', 'kind', 'object_id'],
+                                               name='overdue_ack_once')]
+
+    def __str__(self):
+        return f'{self.kind} #{self.object_id} acknowledged by {self.viewer_email}'

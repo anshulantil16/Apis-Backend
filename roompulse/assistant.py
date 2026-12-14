@@ -46,10 +46,11 @@ CHAT_SESSION_TTL = 30 * 60
 
 # What the chat may set on a ticket - the raise form's fields, nothing more.
 # In particular not `origin`: logging work is IT's own screen, not a chat.
-FIELDS = ('subject', 'description', 'category', 'priority', 'related_to', 'assigned_to_email')
+FIELDS = ('subject', 'description', 'category', 'priority', 'related_to', 'department',
+          'location', 'assigned_to_email')
 # ... and the Admin request form's.
 REQUEST_FIELDS = ('item_name', 'category', 'quantity', 'urgency', 'needed_by', 'reason',
-                  'department', 'assigned_to_email')
+                  'department', 'location', 'assigned_to_email')
 
 
 def _email_for(token):
@@ -81,8 +82,12 @@ class AssistantVerifyView(APIView):
         def roster(desk):
             people = list(staff_for(desk))
             names = name_map([p.email for p in people])
+            # location ('ho' / 'plant' / '' for not set yet) lets the chat
+            # offer only the people for the site picked, as the form does;
+            # resolve() enforces the same rule on submit.
             return [{'email': p.email,
-                     'name': names.get(p.email.lower()) or p.name or p.email.split('@')[0]}
+                     'name': names.get(p.email.lower()) or p.name or p.email.split('@')[0],
+                     'location': p.location or ''}
                     for p in people]
 
         return Response({
