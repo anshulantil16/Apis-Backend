@@ -7,7 +7,7 @@ get them one", it isn't done until someone hands it over.
 """
 from datetime import datetime
 from django.utils import timezone
-from rest_framework.views import APIView
+from ..api_base import HelpDeskAPIView
 from rest_framework.response import Response
 
 from .. import notice_store, notify
@@ -51,7 +51,7 @@ def _brief(r, trails=None):
     }
 
 
-class ResourceRequestListView(APIView):
+class ResourceRequestListView(HelpDeskAPIView):
     """GET: requests, filtered by category / status / mine=<email>.
     POST: create a request.
        - Employee → always Pending.
@@ -156,7 +156,7 @@ class ResourceRequestListView(APIView):
         }, status=201)
 
 
-class ResourceRequestActionView(APIView):
+class ResourceRequestActionView(HelpDeskAPIView):
     """PATCH { action: 'approve'|'reject'|'fulfil'|'cancel', email, remarks? }
 
     - approve/reject: Admin or Super Admin only, from 'pending'.

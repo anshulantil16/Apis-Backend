@@ -2092,3 +2092,101 @@ class AssistantTicketLocation(HelpdeskBase):
         from .assistant import AssistantVerifyView  # noqa: F401  (roster shape lives there)
         from .assignment import staff_for
         self.assertEqual({p.email: p.location for p in staff_for('it')}, {IT_STAFF: 'plant', OTHER_IT: 'ho'})
+
+
+class OneSignInFromTheDashboard(TestCase):
+    """Reaching Help Desk from the intranet should not mean signing in twice.
+
+    Help Desk is a tile on the dashboard. Opening it used to ask for an
+    address and a mailed code all over again, for somebody the portal had
+    identified a moment earlier -- two doors to the same building, and the
+    slow one was the inner door.
+
+    What these tests pin down is the part that must NOT have changed: the
+    role. Who someone is may now come from the intranet session, but what
+    they may do still comes from the same roster the OTP screen reads. A
+    second way in is only safe while it is the same way in.
+    """
+
+    def setUp(self):
+        from django.test import Client
+        self.c = Client()
+
+    def _portal(self, email, apps=('helpdesk',), active=True, name='Someone'):
+        """A client carrying an intranet session for this person."""
+        from accounts.models import PortalSession
+        user = PortalUser.objects.create(
+            employee_code=f'HD-{abs(hash(email)) % 100000}', email=email, name=name,
+            app_access=list(apps), is_active=active)
+        from django.test import Client
+        c = Client()
+        c.defaults['HTTP_AUTHORIZATION'] = f'Bearer {PortalSession.start(user)}'
+        return c
+
+    def test_the_dashboard_session_is_who_you_are(self):
+        c = self._portal('joiner@apisindia.com', name='A Joiner')
+        r = c.get(f'{API}/me/')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['email'], 'joiner@apisindia.com')
+        self.assertEqual(r.json()['role'], 'employee')
+
+    def test_the_role_comes_from_the_roster_not_the_dashboard(self):
+        """The portal has no notion of IT Support; the Help Desk roster does.
+
+        If this ever read a role off the portal user, somebody on the IT desk
+        would arrive through the dashboard as a plain employee and lose their
+        own queue -- the quiet half of an access bug.
+        """
+        AdminUser.objects.create(email='desk@apisindia.com', name='Desk', scope='it_support')
+        r = self._portal('desk@apisindia.com').get(f'{API}/me/')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['role'], 'it_support')
+
+    def test_the_super_admin_is_still_the_super_admin(self):
+        r = self._portal(SUPER_ADMIN_EMAIL).get(f'{API}/me/')
+        self.assertEqual(r.json()['role'], 'super_admin')
+
+    def test_without_the_help_desk_tile_the_dashboard_proves_nothing(self):
+        """The portal already decides who may open which tool.
+
+        Ignoring that here would make Help Desk the one tool whose grant did
+        not mean anything. Such a person is not shut out -- the OTP screen is
+        still there -- they simply do not get in on the strength of a tile
+        nobody gave them.
+        """
+        r = self._portal('nogrant@apisindia.com', apps=()).get(f'{API}/me/')
+        self.assertEqual(r.status_code, 401)
+
+    def test_a_deactivated_account_gets_in_nowhere(self):
+        r = self._portal('gone@apisindia.com', active=False).get(f'{API}/me/')
+        self.assertEqual(r.status_code, 401)
+
+    def test_the_help_desk_token_still_works_on_its_own(self):
+        """Nobody signed in before this change is signed out by it."""
+        token = issue_session('otp@apisindia.com')
+        r = self.c.get(f'{API}/me/', HTTP_X_ADMINPULSE_SESSION=token)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['email'], 'otp@apisindia.com')
+
+    def test_the_help_desk_token_wins_where_both_are_sent(self):
+        """A browser can carry both. The one minted here is the specific
+        claim, so it is the one answered -- otherwise opening Help Desk in a
+        tab where you had signed in as somebody else would quietly switch
+        who you are."""
+        AdminUser.objects.create(email='desk2@apisindia.com', name='Desk2', scope='admin')
+        c = self._portal('plain@apisindia.com')
+        r = c.get(f'{API}/me/', HTTP_X_ADMINPULSE_SESSION=issue_session('desk2@apisindia.com'))
+        self.assertEqual(r.json()['email'], 'desk2@apisindia.com')
+        self.assertEqual(r.json()['role'], 'admin')
+
+    def test_a_stranger_is_still_a_stranger(self):
+        self.assertEqual(self.c.get(f'{API}/me/').status_code, 401)
+
+    def test_a_dead_dashboard_token_proves_nothing(self):
+        from accounts.models import PortalSession
+        user = PortalUser.objects.create(employee_code='HD-REVOKED', email='rev@apisindia.com',
+                                         name='Revoked', app_access=['helpdesk'])
+        token = PortalSession.start(user)
+        PortalSession.objects.filter(user=user).update(revoked_at=timezone.now())
+        r = self.c.get(f'{API}/me/', HTTP_AUTHORIZATION=f'Bearer {token}')
+        self.assertEqual(r.status_code, 401)

@@ -100,8 +100,44 @@ tickets, grant themselves Admin, or call `/reset/` — which deletes every
 ticket, booking and employee — by sending the super admin's address, which is
 a constant in `views/auth.py`.
 
+### One sign-in, two doors
+
+Help Desk is a tile on the intranet dashboard, and opening it used to mean
+signing in a second time — a second address, a second mailed code, for
+somebody the portal had identified a moment earlier.
+
+`auth.session_email` now accepts **either**: Help Desk's own token first, and
+failing that the intranet's `Authorization: Bearer` session
+(`auth.portal_session_email`). Two rules make that safe, and both must hold
+for anything added here:
+
+- **The role is never read from the portal.** It still comes from
+  `resolve_role` — the super admin constant, then the `AdminUser` roster, then
+  the directory — so the same person has the same rights whichever door they
+  came through. The portal has no notion of IT Support; reading a role off it
+  would quietly drop somebody off their own queue.
+- **The portal session is accepted only from somebody granted
+  `AppKey.HELPDESK`.** Ignoring the grant would make Help Desk the one tool
+  whose grant meant nothing. Anyone without it still has the OTP screen, so
+  nobody loses access — they just do not get in on an ungranted tile.
+
+Where a browser carries both, the Help Desk token wins: it is the specific
+claim, and the alternative is that opening Help Desk in a tab silently
+switches who you are.
+
+**Every Help Desk view inherits `HelpDeskAPIView` (`roompulse/api_base.py`),
+not `APIView`.** It turns DRF's authentication off for these endpoints.
+SimpleJWT is the project default and parses the Authorization header as a
+JWT; an intranet session token is opaque, so SimpleJWT rejected it with 401
+before any Help Desk code ran — a good session looking exactly like a refused
+one. A new view subclassing `APIView` directly will work on the OTP path and
+fail only for people arriving from the dashboard, which is the harder bug to
+see. Authentication off is not access control off: the view must still call
+`require_signed_in` or `require_role`.
+
 When adding an AdminPulse endpoint:
 
+- subclass `HelpDeskAPIView`, never `APIView`
 - `require_signed_in(request)` for anything that reads someone's data
 - `require_role(request, 'it_support', 'super_admin')` for privileged actions
 - take the actor from `actor_role(request)`, never from `request.data`

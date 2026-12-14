@@ -9,7 +9,7 @@ One call rather than three, because the question is "what do I have", not
 the person a total that is briefly wrong.
 """
 from rest_framework.response import Response
-from rest_framework.views import APIView
+from ..api_base import HelpDeskAPIView
 
 from django.db.models import Q
 
@@ -24,7 +24,7 @@ OPEN_TICKET = ('pending', 'approved', 'in_progress')
 OPEN_ITEM = ('pending', 'approved')
 
 
-class MyTasksView(APIView):
+class MyTasksView(HelpDeskAPIView):
     """GET -> everything addressed to the caller, open first.
 
     ?all=1 includes what is already finished; by default this is the work

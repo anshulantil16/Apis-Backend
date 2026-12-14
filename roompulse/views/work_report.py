@@ -18,7 +18,7 @@ using the queues.
 from calendar import monthrange
 from datetime import date
 
-from rest_framework.views import APIView
+from ..api_base import HelpDeskAPIView
 from rest_framework.response import Response
 
 from ..work_items import collect, still_open
@@ -71,7 +71,7 @@ def _month_bounds(raw, today):
     return first, last, f'{first:%B %Y}'
 
 
-class WorkReportView(APIView):
+class WorkReportView(HelpDeskAPIView):
     """GET ?month=YYYY-MM — the month's work, per person and per category.
     With ?person=<email>, also every job that person did."""
 
@@ -183,7 +183,7 @@ class WorkReportView(APIView):
         })
 
 
-class WorkReportExportView(APIView):
+class WorkReportExportView(HelpDeskAPIView):
     """GET ?month=YYYY-MM — the same month as a workbook.
 
     Separate from the JSON because this one leaves the building: it is what

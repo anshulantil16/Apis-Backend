@@ -16,7 +16,7 @@ Desk session (views/perms.py), never an email in the request.
 """
 from django.utils import timezone
 from rest_framework.response import Response
-from rest_framework.views import APIView
+from .api_base import HelpDeskAPIView
 
 from .models import HelpDeskNotice
 from .views.perms import actor_role, require_signed_in
@@ -31,7 +31,7 @@ def _row(n):
     }
 
 
-class NoticeListView(APIView):
+class NoticeListView(HelpDeskAPIView):
     """Your own notices, newest first."""
 
     def get(self, request):
@@ -45,7 +45,7 @@ class NoticeListView(APIView):
         })
 
 
-class NoticeReadView(APIView):
+class NoticeReadView(HelpDeskAPIView):
     """Mark your notices read: the ids given, or all of them."""
 
     def post(self, request):
