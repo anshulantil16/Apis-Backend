@@ -2058,3 +2058,37 @@ class AssistantMyRequestsTests(TestCase):
         titles = [x['title'] for x in r.json()['results']]
         self.assertNotIn('Someone else’s VPN', titles)
         self.assertEqual(r.json()['email'], 'me@apisindia.com')
+
+
+class AssistantTicketLocation(HelpdeskBase):
+    """Ask APIS raises tickets with HO / Plant, as the form does, so the
+    site rule on who may take it and the 2-day alerts both apply."""
+
+    def setUp(self):
+        super().setUp()
+        AdminUser.objects.filter(email=IT_STAFF).update(location='plant')
+        AdminUser.objects.create(email=OTHER_IT, name='Sana', scope='it_support', location='ho')
+        self.token = issue_session(EMPLOYEE)
+
+    def chat(self, **over):
+        body = {'token': self.token, 'subject': 'Laptop will not boot', 'description': 'Blue screen on startup',
+                'category': 'other', 'priority': 'high', 'related_to': 'Laptop',
+                'department': 'Finance', 'location': 'ho', 'assigned_to_email': OTHER_IT}
+        body.update(over)
+        return self.client.post(f'{API}/assistant/ticket/', body, content_type='application/json')
+
+    def test_location_and_department_are_kept(self):
+        r = self.chat()
+        self.assertEqual(r.status_code, 201, r.content)
+        t = SupportTicket.objects.get()
+        self.assertEqual((t.location, t.department), ('ho', 'Finance'))
+
+    def test_cannot_be_sent_to_the_other_sites_person(self):
+        r = self.chat(assigned_to_email=IT_STAFF)
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(SupportTicket.objects.exists())
+
+    def test_the_roster_carries_each_persons_site(self):
+        from .assistant import AssistantVerifyView  # noqa: F401  (roster shape lives there)
+        from .assignment import staff_for
+        self.assertEqual({p.email: p.location for p in staff_for('it')}, {IT_STAFF: 'plant', OTHER_IT: 'ho'})
