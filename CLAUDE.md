@@ -1060,3 +1060,23 @@ to get back.
 Re-uploading the same day does **not** replace it. Both uploads are kept
 and both are counted; the page lists them separately. Quietly replacing a
 day would lose the one somebody is about to ask about.
+## FSSAI licence reminders (`pms/fssai.py`) — the daily mail needs cron
+
+Letters Generator › FSSAI License Reminder. The ERP customer sheet is uploaded
+and **replaces** `FssaiCustomer` whole; each mail lists customers whose end
+date is before today (EXPIRED) or within `WARN_DAYS` = 2 (today included).
+Dates in the sheet are **day-first** (`04-09-26` is 4 September 2026); a row
+whose end date cannot be read is reported back, never guessed.
+
+- Each recipient gets their **own** mail ("Dear <name>"), so nobody sees the
+  others. At most `MAX_RECIPIENTS` (5), saved on `FssaiReminderConfig`.
+- Every endpoint needs the Letters Generator grant (`AppKey.OFFER_LETTERS`),
+  not just a session — the recipients setting decides where a customer list
+  is mailed. Settings changes and sends are written to `ActivityLog`.
+- "Test to me" sends only to the caller's own directory address.
+- **The daily send is `manage.py send_fssai_reminders`, run from cron** (e.g.
+  `30 9 * * *`). Nothing sends on its own without that entry. It does nothing
+  unless the page's "Send automatically" is on, sends at most once per day
+  (`--force` overrides), and stays silent when nobody is due.
+- Mail goes from the HR letters account (`OFFER_LETTER_EMAIL_HOST_USER`), like
+  the other letters.

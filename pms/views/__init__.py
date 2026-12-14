@@ -20,6 +20,7 @@ from .offer_letters import *   # noqa: F401,F403
 from .warning_letters import * # noqa: F401,F403
 from .arrears_letters import * # noqa: F401,F403
 from .welcome_aboard import *  # noqa: F401,F403
+from .fssai_reminders import * # noqa: F401,F403
 
 # `import *` skips underscore-prefixed names, but urls.py and the letter
 # modules rely on several of them — re-export explicitly.

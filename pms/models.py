@@ -849,3 +849,64 @@ class WelcomeAboard(models.Model):
             'last_role': self.last_role, 'email': self.email, 'mobile': self.mobile,
             'hr_buddy': self.hr_buddy, 'custom_body': self.custom_body,
         }
+# ── FSSAI licence reminders (Letters Generator) ──────────────────────────────
+# The customer sheet exported from the ERP is uploaded here; a daily job reads
+# the latest upload and mails a fixed list of people the customers whose FSSAI
+# licence has expired or runs out within FSSAI_WARN_DAYS. See pms/fssai.py.
+
+class FssaiCustomer(models.Model):
+    """One row of the most recent upload. An upload replaces the whole table:
+    the sheet is the current list, so a customer missing from it is no longer
+    one we chase."""
+    id = models.AutoField(primary_key=True)
+    code          = models.CharField(max_length=50, db_index=True)
+    name          = models.CharField(max_length=255)
+    city          = models.CharField(max_length=120, blank=True)
+    posting_group = models.CharField(max_length=60, blank=True)
+    price_group   = models.CharField(max_length=60, blank=True)
+    start_date    = models.DateField(null=True, blank=True)
+    end_date      = models.DateField(db_index=True)
+
+    class Meta:
+        ordering = ['end_date', 'code']
+
+    def __str__(self):
+        return f'{self.code} {self.name} (ends {self.end_date})'
+
+
+class FssaiReminderConfig(models.Model):
+    """Single row (pk=1): who is mailed, who signs it, whether the daily run is
+    on, and what the current customer list came from."""
+    id = models.AutoField(primary_key=True)
+    # [{"name": "...", "email": "..."}] - each gets their own "Dear <name>" mail.
+    recipients   = models.JSONField(default=list, blank=True)
+    signed_by    = models.CharField(max_length=120, blank=True)
+    auto_enabled = models.BooleanField(default=False)
+    file_name    = models.CharField(max_length=255, blank=True)
+    uploaded_by  = models.CharField(max_length=200, blank=True)
+    uploaded_at  = models.DateTimeField(null=True, blank=True)
+    row_count    = models.IntegerField(default=0)
+    updated_at   = models.DateTimeField(auto_now=True)
+
+    @classmethod
+    def get(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+
+class FssaiMailLog(models.Model):
+    """One send - by the daily job, by a person, or a test to oneself."""
+    KINDS = [('auto', 'Daily job'), ('manual', 'Sent now'), ('test', 'Test to self')]
+    id = models.AutoField(primary_key=True)
+    kind           = models.CharField(max_length=10, choices=KINDS)
+    for_date       = models.DateField(db_index=True)
+    sent_at        = models.DateTimeField(auto_now_add=True)
+    sent_by        = models.CharField(max_length=200, blank=True)
+    recipients     = models.JSONField(default=list, blank=True)
+    expired_count  = models.IntegerField(default=0)
+    expiring_count = models.IntegerField(default=0)
+    ok             = models.BooleanField(default=False)
+    error          = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ['-sent_at']
