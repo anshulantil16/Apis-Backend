@@ -10,7 +10,7 @@ import os
 import secrets
 from django.conf import settings
 from django.core.cache import cache
-from rest_framework.views import APIView
+from ..api_base import HelpDeskAPIView
 from rest_framework.response import Response
 
 from ..models import AdminUser
@@ -50,20 +50,63 @@ def issue_session(email):
     return token
 
 
+def portal_session_email(request):
+    """-> the intranet sign-in behind this request, or '' if there is none.
+
+    Help Desk sits on the intranet dashboard, and until this existed opening
+    it meant signing in a second time: a second address, a second code out of
+    a second mail, for a person the portal had already identified a moment
+    earlier. Two doors to the same building, and the slow one was the inner.
+
+    So an intranet session is accepted as proof of identity here. What it
+    proves is only WHO: the role still comes from resolve_role() below -- the
+    super admin constant, then the AdminUser roster, then the directory -- so
+    nobody gains or loses a permission by arriving through this door rather
+    than the OTP screen. The two paths answer to exactly the same roster.
+
+    It is accepted only from somebody granted the Help Desk tile. The portal
+    already decides who may open which tool, and silently ignoring that here
+    would make Help Desk the one tool whose grant did not mean anything.
+    Anyone who is not granted it still has the OTP screen, so this takes
+    nobody's access away either -- it only removes a second sign-in from the
+    people who were always going to get in.
+    """
+    try:
+        from accounts.auth import current_session
+        from accounts.models import AppKey
+    except Exception:          # accounts not installed in some future split
+        return ''
+    session = current_session(request)
+    if not session:
+        return ''
+    user = session.user
+    if not user.can_open(AppKey.HELPDESK):
+        return ''
+    return (user.email or '').strip().lower()
+
+
 def session_email(request):
     """-> the verified email behind this request, or '' if unproven.
 
     Read from a header, never from the body: a body field is something the
     caller is telling us, and identity cannot be one of those.
+
+    Two headers can carry it. Help Desk's own token, minted at OTP
+    verification, is tried first and wins where it is present -- a session
+    already signed in keeps working exactly as it did. Failing that, the
+    intranet's own Bearer token is accepted; see portal_session_email().
     """
     token = (request.headers.get('X-AdminPulse-Session') or '').strip()
-    if not token:
-        auth = (request.headers.get('Authorization') or '').strip()
-        if auth.lower().startswith('bearer '):
-            token = auth[7:].strip()
-    if not token:
-        return ''
-    return cache.get(_SESSION_PREFIX + token) or ''
+    bearer = ''
+    auth = (request.headers.get('Authorization') or '').strip()
+    if auth.lower().startswith('bearer '):
+        bearer = auth[7:].strip()
+    for candidate in (token, bearer):
+        if candidate:
+            email = cache.get(_SESSION_PREFIX + candidate)
+            if email:
+                return email
+    return portal_session_email(request)
 
 
 def revoke_session(request):
@@ -116,7 +159,7 @@ def _mask(email):
         return email
 
 
-class RoomPulseLoginView(APIView):
+class RoomPulseLoginView(HelpDeskAPIView):
     """POST { action: 'send_otp' | 'verify_otp', email, otp }"""
 
     def post(self, request):

@@ -2,7 +2,7 @@
 import io
 import openpyxl
 from django.http import HttpResponse
-from rest_framework.views import APIView
+from ..api_base import HelpDeskAPIView
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser
 
@@ -12,7 +12,7 @@ from .perms import require_role, actor_role
 from .auth import SUPER_ADMIN_EMAIL
 
 
-class EmployeeTemplateView(APIView):
+class EmployeeTemplateView(HelpDeskAPIView):
     def get(self, request):
         # The template itself is blank, but it is an internal form and every
         # other employee endpoint here is signed-in only.
@@ -26,7 +26,7 @@ class EmployeeTemplateView(APIView):
         return resp
 
 
-class EmployeeUploadView(APIView):
+class EmployeeUploadView(HelpDeskAPIView):
     parser_classes = (MultiPartParser, FormParser)
 
     def post(self, request):
@@ -129,7 +129,7 @@ class EmployeeUploadView(APIView):
         })
 
 
-class EmployeeListView(APIView):
+class EmployeeListView(HelpDeskAPIView):
     def get(self, request):
         # The whole staff list: every name, email address and department.
         # This was readable by anyone signed in, which is most of the company.
@@ -187,7 +187,7 @@ class EmployeeListView(APIView):
         })
 
 
-class EmployeeRowView(APIView):
+class EmployeeRowView(HelpDeskAPIView):
     """One person: correct their details, or take out somebody added by hand.
 
     A directory row is not editable here -- it would be overwritten by the
@@ -229,7 +229,7 @@ class EmployeeRowView(APIView):
         return Response({'message': f'{name} removed.'})
 
 
-class EmployeeSyncView(APIView):
+class EmployeeSyncView(HelpDeskAPIView):
     """Pull the employee master from the company directory.
 
     Replaces re-uploading a spreadsheet every time somebody joins or leaves.
@@ -266,7 +266,7 @@ class EmployeeSyncView(APIView):
         return Response({'message': 'Directory synced — ' + ', '.join(bits) + '.', **result})
 
 
-class EmployeeCreateView(APIView):
+class EmployeeCreateView(HelpDeskAPIView):
     """Add one person by hand — a contractor, a joiner not yet in HRMS.
 
     Marked as added here, so a sync updates everybody else around them and

@@ -32,7 +32,7 @@ from types import SimpleNamespace
 from django.core.cache import cache
 from django.utils.datastructures import MultiValueDict
 from rest_framework.response import Response
-from rest_framework.views import APIView
+from .api_base import HelpDeskAPIView
 
 from .assignment import raised_by, staff_for
 from .models import BookingRequest, ResourceRequest, SupportTicket
@@ -64,7 +64,7 @@ def _as_request(data, token):
                            query_params={}, FILES=MultiValueDict())
 
 
-class AssistantVerifyView(APIView):
+class AssistantVerifyView(HelpDeskAPIView):
     # Proven by the code below, not by an intranet JWT.
     authentication_classes = ()
     permission_classes = ()
@@ -100,7 +100,7 @@ class AssistantVerifyView(APIView):
         })
 
 
-class AssistantTicketView(APIView):
+class AssistantTicketView(HelpDeskAPIView):
     authentication_classes = ()
     permission_classes = ()
 
@@ -117,7 +117,7 @@ class AssistantTicketView(APIView):
         return TicketListView().post(_as_request(data, token))
 
 
-class AssistantRequestView(APIView):
+class AssistantRequestView(HelpDeskAPIView):
     """An Admin request: an item, a repair, housekeeping - the other Help Desk form."""
     authentication_classes = ()
     permission_classes = ()
@@ -135,7 +135,7 @@ class AssistantRequestView(APIView):
         return ResourceRequestListView().post(_as_request(data, token))
 
 
-class AssistantLogoutView(APIView):
+class AssistantLogoutView(HelpDeskAPIView):
     authentication_classes = ()
     permission_classes = ()
 
@@ -146,7 +146,7 @@ class AssistantLogoutView(APIView):
         return Response({'success': True})
 
 
-class AssistantMyRequestsView(APIView):
+class AssistantMyRequestsView(HelpDeskAPIView):
     """"Check the status of my requests", answered in the chat.
 
     Whose requests is decided by the token alone - the email it was issued

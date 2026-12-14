@@ -7,7 +7,7 @@ from datetime import datetime
 
 from django.db.models import Q
 from django.utils import timezone
-from rest_framework.views import APIView
+from ..api_base import HelpDeskAPIView
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
@@ -136,7 +136,7 @@ def _brief(t, request=None, trails=None):
     }
 
 
-class TicketListView(APIView):
+class TicketListView(HelpDeskAPIView):
     """GET: tickets, filtered by category / status / mine=<email>.
     POST: create a ticket.
        - Employee → always Pending, awaiting IT Support triage.
@@ -395,7 +395,7 @@ class TicketListView(APIView):
         }, status=201)
 
 
-class TicketActionView(APIView):
+class TicketActionView(HelpDeskAPIView):
     """PATCH { action: 'approve'|'reject'|'start'|'close'|'cancel', email, remarks? }
 
     - approve/reject: IT Support or Super Admin only, from 'pending'.

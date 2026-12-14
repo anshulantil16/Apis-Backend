@@ -16,7 +16,7 @@ from django.db.models import Count, Min
 from django.utils import timezone
 
 from config.tz import ist_day_start
-from rest_framework.views import APIView
+from ..api_base import HelpDeskAPIView
 from rest_framework.response import Response
 
 from ..models import (AdminUser, BookingRequest, Employee, ResourceRequest,
@@ -38,7 +38,7 @@ def _oldest_age(qs, field='created_at'):
     return (timezone.now() - oldest).days
 
 
-class OverviewView(APIView):
+class OverviewView(HelpDeskAPIView):
     """GET — the whole system on one screen. Super Admin only."""
 
     def get(self, request):

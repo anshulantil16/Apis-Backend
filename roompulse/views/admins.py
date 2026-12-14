@@ -1,5 +1,5 @@
 """Super Admin: manage who has the Admin or IT Support role."""
-from rest_framework.views import APIView
+from ..api_base import HelpDeskAPIView
 from rest_framework.response import Response
 
 from ..models import AdminUser, Employee
@@ -9,7 +9,7 @@ from ..directory import in_directory
 from ..people import name_map
 
 
-class AdminRosterView(APIView):
+class AdminRosterView(HelpDeskAPIView):
     def get(self, request):
         if (err := require_role(request, 'super_admin')):
             return err
@@ -101,7 +101,7 @@ class AdminRosterView(APIView):
         return Response({'message': f'Removed {email} from admins.'})
 
 
-class AdminRoleView(APIView):
+class AdminRoleView(HelpDeskAPIView):
     """Set one person's role from the directory: Employee, Admin or IT Support.
 
     One call for all three, because from the screen it is one decision. Doing

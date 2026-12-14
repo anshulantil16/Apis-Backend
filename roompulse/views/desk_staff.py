@@ -6,14 +6,14 @@ who added whom and when. This is the same people, reduced to what a dropdown
 needs: a name and the address the request will be filed under.
 """
 from rest_framework.response import Response
-from rest_framework.views import APIView
+from ..api_base import HelpDeskAPIView
 
 from ..assignment import DESK_SCOPE, staff_for
 from ..people import name_for, name_map
 from .perms import actor_role, require_signed_in
 
 
-class DeskStaffView(APIView):
+class DeskStaffView(HelpDeskAPIView):
     """GET ?desk=it|admin -> [{email, name, location}], for the picker.
     `location` is 'ho', 'plant' or '' (not set); the form uses it to offer
     only the people for the place the request is from."""
@@ -37,7 +37,7 @@ class DeskStaffView(APIView):
         ]})
 
 
-class WhoAmIView(APIView):
+class WhoAmIView(HelpDeskAPIView):
     """GET -> who the session belongs to, freshly resolved.
 
     The name is saved into the browser when somebody signs in and read back

@@ -8,7 +8,7 @@ role, on top of whatever confirmation the frontend adds — a button this
 destructive should never fire from a single accidental click reaching the
 server.
 """
-from rest_framework.views import APIView
+from ..api_base import HelpDeskAPIView
 from rest_framework.response import Response
 
 from ..models import Room, BookingRequest, ResourceRequest, SupportTicket, Employee, AdminUser
@@ -16,7 +16,7 @@ from ..seed_data import SEED_ROOMS, SEED_ROOM_DEFAULTS
 from .perms import require_role
 
 
-class ResetDatabaseView(APIView):
+class ResetDatabaseView(HelpDeskAPIView):
     def post(self, request):
         if (err := require_role(request, 'super_admin')):
             return err

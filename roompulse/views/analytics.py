@@ -12,7 +12,7 @@ those apart reads as a broken dashboard.
 from datetime import timedelta
 from django.db.models import Count, Avg, F, ExpressionWrapper, DurationField
 from django.utils import timezone
-from rest_framework.views import APIView
+from ..api_base import HelpDeskAPIView
 from rest_framework.response import Response
 
 from ..models import (Room, BookingRequest, ResourceRequest, Employee, AdminUser,
@@ -20,7 +20,7 @@ from ..models import (Room, BookingRequest, ResourceRequest, Employee, AdminUser
 from .perms import require_role
 
 
-class AnalyticsView(APIView):
+class AnalyticsView(HelpDeskAPIView):
     def get(self, request):
         if (err := require_role(request, 'admin', 'super_admin')):
             return err

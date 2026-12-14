@@ -1,7 +1,7 @@
 """Booking create/list/approve/reject/cancel + per-room day calendar."""
 from datetime import datetime, date as date_cls, time as time_cls
 from django.utils import timezone
-from rest_framework.views import APIView
+from ..api_base import HelpDeskAPIView
 from rest_framework.response import Response
 
 from .. import notice_store, notify
@@ -51,7 +51,7 @@ def _brief(b, trails=None):
     }
 
 
-class BookingListView(APIView):
+class BookingListView(HelpDeskAPIView):
     """GET: bookings, filtered by room / date / status / mine=<email>.
     POST: create a booking request.
        - Employee → always Pending, regardless of what they send.
@@ -194,7 +194,7 @@ class BookingListView(APIView):
         }, status=201)
 
 
-class BookingActionView(APIView):
+class BookingActionView(HelpDeskAPIView):
     """PATCH { action: 'approve'|'reject'|'cancel'|'release', remarks? }
 
     - approve/reject: Admin or Super Admin only.
@@ -343,7 +343,7 @@ class BookingActionView(APIView):
         return Response({'error': 'Invalid action.'}, status=400)
 
 
-class RoomCalendarView(APIView):
+class RoomCalendarView(HelpDeskAPIView):
     """Full day timeline for one room — every non-cancelled booking, so
     Admin can see pending requests alongside confirmed ones for that day."""
 

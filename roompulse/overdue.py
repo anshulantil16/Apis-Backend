@@ -36,7 +36,7 @@ from datetime import datetime, time, timedelta
 
 from django.utils import timezone
 from rest_framework.response import Response
-from rest_framework.views import APIView
+from .api_base import HelpDeskAPIView
 
 from accounts.models import PortalUser
 
@@ -259,7 +259,7 @@ def overdue(viewer_email, now=None):
     return rows
 
 
-class OverdueListView(APIView):
+class OverdueListView(HelpDeskAPIView):
     def get(self, request):
         if (err := require_signed_in(request)):
             return err
@@ -267,7 +267,7 @@ class OverdueListView(APIView):
         return Response({'items': overdue(email)})
 
 
-class OverdueAckView(APIView):
+class OverdueAckView(HelpDeskAPIView):
     """POST {items: [{kind, id}]} -- "Got it" on the overdue popup.
 
     The viewer comes from the Help Desk session, never the body. Only

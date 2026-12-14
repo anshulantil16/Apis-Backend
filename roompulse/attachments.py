@@ -27,7 +27,7 @@ one attachment, and it stops working.
 from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
 from django.http import FileResponse, Http404
 from rest_framework.response import Response
-from rest_framework.views import APIView
+from .api_base import HelpDeskAPIView
 
 from .models import TicketAttachment
 
@@ -54,7 +54,7 @@ def url_for(attachment):
     return f'/api/roompulse/attachments/{token_for(attachment)}/'
 
 
-class AttachmentView(APIView):
+class AttachmentView(HelpDeskAPIView):
     """GET — the file behind a signed token."""
 
     def get(self, request, token):

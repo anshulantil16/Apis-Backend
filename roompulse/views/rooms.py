@@ -1,6 +1,6 @@
 """Room list (live status grid, everyone) + Room CRUD (Super Admin only)."""
 from django.utils import timezone
-from rest_framework.views import APIView
+from ..api_base import HelpDeskAPIView
 from rest_framework.response import Response
 
 from ..models import Room, BookingRequest
@@ -32,7 +32,7 @@ def _serialize_room(room, bookings_by_room, now, pending_by_room=None):
     }
 
 
-class RoomListView(APIView):
+class RoomListView(HelpDeskAPIView):
     """GET: every active room with its LIVE status. Available to any logged-in
     role — this is the dashboard's main grid.
     POST: create a room (Super Admin only)."""
@@ -89,7 +89,7 @@ class RoomListView(APIView):
         return Response({'id': room.id, 'message': f'Room "{room}" created.'}, status=201)
 
 
-class RoomDetailView(APIView):
+class RoomDetailView(HelpDeskAPIView):
     """PATCH: edit a room. DELETE: retire it (soft-delete via is_active, so
     historical bookings against it stay intact). Super Admin only."""
 
