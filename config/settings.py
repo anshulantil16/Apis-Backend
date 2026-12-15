@@ -65,6 +65,7 @@ INSTALLED_APPS = [
     'marketwatch',
     'insurance',
     'attendance',
+    'manpower',
 ]
 
 MIDDLEWARE = [

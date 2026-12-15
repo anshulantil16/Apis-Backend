@@ -946,3 +946,65 @@ for whoever writes the next date query. The test to write is that the
 generated SQL converts no zones at all — SQLite has no such gap, so that
 invariant is the only part of this testable from a developer machine. See
 `AdminLoginStatsTests.test_it_never_asks_the_DATABASE_to_convert_time_zones`.
+
+## Plant Manpower (`manpower/`) — the register adds up two different ways
+
+The plants keep a daily manpower register by hand, one row per person per
+day. It stays the input: somebody uploads a day, a week or a month and the
+rows are kept as a batch, the way the CTC Calculator keeps candidates.
+Gated on `AppKey.MANPOWER` (`'manpower'`), because a register carries every
+worker's hours and who came in on their weekly off.
+
+**Two totalling rules, and both are right:**
+
+```
+working day    Total = shift hours (8.5) + extra hours
+weekly off     Total = extra hours alone
+```
+
+On a weekly off the person is not on shift at all, so every hour worked is
+extra and there is no 8.5 to add. Verified against the real 01-11-2026
+register: all 12 rows satisfy one rule or the other exactly.
+
+**The weekly off is per person, not per date, and the remark is the only
+authority.** `sheet.is_week_off()` reads the Remark column and nothing
+else. 01-11-2026 is itself a Sunday, and on that one day Quality wrote
+"Sunday" against its rows and totalled extra-only, while Maintenance left
+the remark blank and totalled 8.5 + extra. A first cut fell back to "a
+Sunday with a blank remark is the weekly off" and flagged eight correctly
+filled Maintenance rows as wrong. A continuous plant rosters its off days
+across the week, so the calendar cannot answer this and must not try.
+
+Where a blank-remark row is nonetheless totalled as an off day, `check()`
+says exactly that and asks for the remark — it never re-decides the
+arithmetic. That distinction is load-bearing: a row totalled by the *other*
+rule is a paperwork problem, a row matching *neither* is an arithmetic one,
+and reporting both the same way produced a "needs a look" list mostly full
+of rows that were filled in correctly.
+
+**Nothing is rejected for disagreeing with itself.** The register is a
+record of what the plant filed, and a row that does not add up is the most
+useful thing on the dashboard. Only a row with no readable date or no name
+stops the upload, because it cannot be placed — and then nothing at all is
+stored, so a half-loaded register never has to be untangled.
+
+Six spellings of a shift time appear in one day of one plant and all six
+are read (`SHIFT_RE`): colon or full stop, any case for am/pm, "TO"/"To"/
+"to", and the space before the second time optional. Anything outside those
+shapes is left unparsed and reported — **never guessed**, because a guessed
+shift produces an on-site span nobody can check. A shift ending earlier
+than it started runs into the next day.
+
+A person is identified by employee number **where they have one, and by
+name where they do not**. Four code formats appear (`RK00039`, `C002527`,
+`NP000022`, a bare `7`) and some rows carry none, so counting by code alone
+merges every code-less row into one phantom worker, and counting rows
+counts a fortnight of one man as fourteen people.
+
+`summary.py` computes every figure the screen draws, for the same reason
+attendance does: a number on a card, the same number in a chart and the
+same number in an export cannot be allowed to disagree.
+
+Re-uploading the same day does **not** replace it. Both uploads are kept
+and both are counted; the page lists them separately. Quietly replacing a
+day would lose the one somebody is about to ask about.
