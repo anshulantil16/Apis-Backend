@@ -212,7 +212,7 @@ def is_week_off(remark, work_date=None):
     return any(word in lowered for word in OFF_WORDS)
 
 
-def check(row):
+def check(row, readable=True):
     """The sentences to show against one parsed row. Empty for a clean one.
 
     A row totalled by the other rule is told apart from a row totalled by
@@ -220,13 +220,18 @@ def check(row):
     remark and the second is arithmetic. Lumping them together produced a
     "needs a look" list of hundreds of rows that were in fact filled in
     correctly and merely unmarked.
+
+    `readable` is False where one of the three hours cells could not be
+    read. Then the arithmetic is not checked at all: the caller has already
+    said what is wrong, and "Total 0 follows neither rule" on top of it is
+    a second sentence about the same typo.
     """
     issues = []
     shift, extra, total = row['shift_hours'], row['extra_hours'], row['total_hours']
     as_working, as_off = shift + extra, extra
     expected = as_off if row['is_week_off'] else as_working
     other = as_working if row['is_week_off'] else as_off
-    if abs(total - expected) > TOTAL_TOLERANCE:
+    if readable and abs(total - expected) > TOTAL_TOLERANCE:
         if abs(total - other) <= TOTAL_TOLERANCE and shift:
             if row['is_week_off']:
                 issues.append(f'Marked "{row["remark"]}" but totalled as a working day '
@@ -238,7 +243,9 @@ def check(row):
         else:
             issues.append(f'Total {total} follows neither rule — a working day would be '
                           f'{as_working}, a weekly off {as_off}.')
-    if row['shift_text'] and row['span_minutes'] is None:
+    if not readable:
+        pass                      # nothing below this reads the hours safely
+    elif row['shift_text'] and row['span_minutes'] is None:
         issues.append(f'Shift time "{row["shift_text"]}" could not be read, '
                       'so the hours on site could not be checked.')
     elif row['span_minutes'] is not None:
@@ -248,7 +255,7 @@ def check(row):
             issues.append(f'Total {total} against {hrs}h {mins:02d}m between the shift times.')
     if not row['employee_code']:
         issues.append('No employee number, so this row cannot be matched to HRMS or Saviour.')
-    if total <= 0:
+    if readable and total <= 0:
         issues.append('No hours recorded against this person.')
     return issues
 
@@ -298,15 +305,27 @@ def parse(fileobj, filename=''):
             problems.append(f'Row {n}: Name is empty.')
             continue
 
-        figures = {}
+        # An hours cell that is not a number is a problem WITH THE ROW, not
+        # with the file. A real register of 2,700 rows was refused outright
+        # over one cell reading "10..5", which is the opposite of what this
+        # tool is for -- that row is precisely what somebody needs to see.
+        # So the row loads, contributes no hours, and says why.
+        #
+        # The figure is never recovered. "10..5" is 10.5 or 10.05 and
+        # nothing here can tell which; a guessed hour lands in somebody's
+        # overtime.
+        figures, figure_issues = {}, []
         for field, heading in (('shift_hours', 'Shift Hours'), ('extra_hours', 'Extra Hours'),
                                ('total_hours', 'Total Working Hours')):
             value = _hours(row[field])
             if value is None:
-                problems.append(f'Row {n}: {heading} "{row[field]}" is not a number.')
+                figure_issues.append(f'{heading} reads "{row[field]}", which is not a number, '
+                                     'so this row counts no hours. Correct it in the register '
+                                     'and upload again.')
                 value = Decimal('0')
             elif value < 0 or value > MAX_HOURS:
-                problems.append(f'Row {n}: {heading} {row[field]} is outside the expected range.')
+                figure_issues.append(f'{heading} is {row[field]}, which is outside the expected '
+                                     'range, so this row counts no hours.')
                 value = Decimal('0')
             figures[field] = value.quantize(Decimal('0.01'))
 
@@ -324,7 +343,7 @@ def parse(fileobj, filename=''):
             'is_week_off': is_week_off(row['remark'], work_date),
             **figures,
         }
-        parsed['issues'] = check(parsed)
+        parsed['issues'] = figure_issues + check(parsed, readable=not figure_issues)
         rows.append(parsed)
     return rows, problems
 

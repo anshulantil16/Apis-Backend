@@ -185,34 +185,58 @@ def _shifts(rows):
 def _issues(rows):
     """Every kind of problem found, with how many rows carry it.
 
-    Grouped by the first few words rather than listed row by row: "Total
-    8.00 should be 16.50" repeated four hundred times is not a finding, and
-    "400 rows where the total does not follow either rule" is.
+    Grouped rather than listed row by row: "Total 8.00 should be 16.50"
+    repeated four hundred times is not a finding, and "400 rows where the
+    total follows neither rule" is.
+
+    The kinds are deliberately separate because they are acted on by
+    different people. A missing remark is paperwork for the plant clerk; a
+    total that follows neither rule is arithmetic somebody has to go back
+    to the shift in-charge about; a missing employee number is what stops
+    the row joining to HRMS or Saviour.
     """
-    kinds = {
-        'total': ('Total does not follow either rule',
-                  'The total is neither shift + extra on a working day nor extra alone on a weekly off.'),
-        'span': ('Total disagrees with the shift times',
-                 'More than an hour between the hours credited and the hours between the two times typed.'),
-        'shift': ('Shift time could not be read',
-                  'The hours on site could not be checked for these rows.'),
-        'code': ('No employee number',
-                 'These rows cannot be matched back to HRMS or Saviour.'),
-        'hours': ('No hours recorded', 'The row is there but the total is nil.'),
-    }
+    kinds = [
+        ('unreadable', 'An hours figure could not be read',
+         'A typo in one of the hours cells, so the row counts no hours at all. '
+         'The figure is never guessed at — "10..5" is 10.5 or 10.05 and nothing '
+         'here can tell which.'),
+        ('total', 'Total follows neither rule',
+         'Neither shift + extra on a working day nor extra alone on a weekly off.'),
+        ('remark', 'The weekly off is not written down',
+         'Totalled one way and marked the other. The Remark column is what says '
+         'which day was somebody\'s weekly off.'),
+        ('span', 'Total disagrees with the shift times',
+         'More than an hour and a half between the hours credited and the hours '
+         'between the two times typed.'),
+        ('shift', 'Shift time could not be read',
+         'The hours on site could not be checked for these rows.'),
+        ('code', 'No employee number',
+         'These rows cannot be matched back to HRMS or Saviour.'),
+        ('hours', 'No hours recorded', 'The row is there but the total is nil.'),
+    ]
     counts = defaultdict(int)
     for r in rows:
         for text in (r.issues or []):
             counts[_kind(text)] += 1
-    out = []
-    for key, (label, why) in kinds.items():
-        if counts.get(key):
-            out.append({'key': key, 'label': label, 'why': why, 'rows': counts[key]})
-    return sorted(out, key=lambda i: i['rows'], reverse=True)
+    return sorted(
+        [{'key': key, 'label': label, 'why': why, 'rows': counts[key]}
+         for key, label, why in kinds if counts.get(key)],
+        key=lambda i: i['rows'], reverse=True)
 
 
 def _kind(text):
-    if text.startswith('Total') and 'should be' in text:
+    """Which bucket one of sheet.check()'s sentences belongs in.
+
+    Matched on the sentence rather than carried alongside it, so that the
+    wording stays in one place -- sheet.py writes what the plant reads, and
+    this only has to group it. Order matters: the unreadable-cell sentence
+    also begins "Total Working Hours", so it is tested first.
+    """
+    if 'is not a number' in text or 'outside the expected range' in text:
+        return 'unreadable'
+    if text.startswith(('Marked', 'Totalled')):
+        return 'remark'
+    if 'follows neither rule' in text:
         return 'total'
     if text.startswith('Total'):
         return 'span'

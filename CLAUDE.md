@@ -984,9 +984,21 @@ of rows that were filled in correctly.
 
 **Nothing is rejected for disagreeing with itself.** The register is a
 record of what the plant filed, and a row that does not add up is the most
-useful thing on the dashboard. Only a row with no readable date or no name
-stops the upload, because it cannot be placed — and then nothing at all is
-stored, so a half-loaded register never has to be untangled.
+useful thing on the dashboard. **Only a row with no readable date or no
+name stops the upload**, because it cannot be placed — and then nothing at
+all is stored, so a half-loaded register never has to be untangled.
+
+That rule shipped with a hole in it and a real register found it within the
+hour: a non-numeric hours cell was raised as a *file* problem, so one cell
+reading `10..5` refused all 2,699 rows. An hours typo is a problem with the
+row, and that row is precisely what somebody needs to see. It now loads,
+counts no hours, and says why. **The figure is never recovered** — `10..5`
+is 10.5 or 10.05 and nothing here can tell which, and a guessed hour lands
+in somebody's overtime.
+
+Where a figure could not be read, `check(readable=False)` skips the
+arithmetic entirely. "Total 0 follows neither rule" on top of the typo is a
+second sentence about the same mistake.
 
 Six spellings of a shift time appear in one day of one plant and all six
 are read (`SHIFT_RE`): colon or full stop, any case for am/pm, "TO"/"To"/

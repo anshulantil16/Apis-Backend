@@ -157,6 +157,42 @@ class NothingIsHalfLoaded(TestCase):
         _rows, problems = parse(*sheet(bad))
         self.assertTrue(any('Name is empty' in p for p in problems))
 
+    def test_a_typo_in_an_hours_cell_does_not_refuse_the_file(self):
+        """A real 2,699-row register was refused outright over one cell
+        reading "10..5". That row is precisely what the tool is for, and
+        the other 2,698 were fine."""
+        bad = REGISTER.replace(',8.5,1.62,10.12,', ',8.5,1.62,10..5,')
+        rows, problems = parse(*sheet(bad))
+        self.assertEqual(problems, [])
+        self.assertEqual(len(rows), 6)
+        ajit = next(r for r in rows if r['employee_name'] == 'Ajit kumar')
+        self.assertIn('is not a number', ajit['issues'][0])
+
+    def test_an_unreadable_figure_is_never_recovered(self):
+        """"10..5" is 10.5 or 10.05 and nothing can tell which, so the row
+        counts no hours rather than a guessed one landing in somebody's
+        overtime."""
+        bad = REGISTER.replace(',8.5,1.62,10.12,', ',8.5,1.62,10..5,')
+        rows, _p = parse(*sheet(bad))
+        ajit = next(r for r in rows if r['employee_name'] == 'Ajit kumar')
+        self.assertEqual(ajit['total_hours'], Decimal('0'))
+
+    def test_one_typo_produces_one_sentence_not_three(self):
+        """The arithmetic is not checked against a figure that could not be
+        read -- "Total 0 follows neither rule" on top of it is a second
+        sentence about the same typo."""
+        bad = REGISTER.replace(',8.5,1.62,10.12,', ',8.5,1.62,10..5,')
+        rows, _p = parse(*sheet(bad))
+        ajit = next(r for r in rows if r['employee_name'] == 'Ajit kumar')
+        self.assertEqual(len(ajit['issues']), 1)
+
+    def test_an_impossible_number_of_hours_is_the_same_kind_of_problem(self):
+        bad = REGISTER.replace(',8.5,1.62,10.12,', ',8.5,1.62,101.2,')
+        rows, problems = parse(*sheet(bad))
+        self.assertEqual(problems, [])
+        ajit = next(r for r in rows if r['employee_name'] == 'Ajit kumar')
+        self.assertIn('outside the expected range', ajit['issues'][0])
+
     def test_a_missing_column_is_refused_by_name(self):
         from .sheet import SheetError
         with self.assertRaises(SheetError) as caught:
@@ -230,6 +266,18 @@ class WhatTheDashboardSays(TestCase):
         ManpowerRow.objects.bulk_create([ManpowerRow(upload=upload, **r) for r in rows])
         data = build(ManpowerRow.objects.filter(upload=upload))
         self.assertEqual(data['headline']['people'], 6)
+
+    def test_a_typo_is_grouped_apart_from_a_disagreeing_total(self):
+        """They are acted on by different people: one is a correction to
+        the sheet, the other a question for the shift in-charge."""
+        rows, _p = parse(*sheet(REGISTER.replace(',8.5,1.62,10.12,', ',8.5,1.62,10..5,')))
+        upload = ManpowerUpload.objects.create(row_count=len(rows))
+        ManpowerRow.objects.bulk_create([ManpowerRow(upload=upload, **r) for r in rows])
+        data = build(ManpowerRow.objects.filter(upload=upload))
+        kinds = {i['key']: i['rows'] for i in data['issues']}
+        self.assertEqual(kinds.get('unreadable'), 1)
+        self.assertNotIn('span', kinds)
+        self.assertNotIn('total', kinds)
 
     def test_an_empty_scope_answers_a_shape_rather_than_nothing(self):
         """A screen reading .headline off an empty answer must not crash."""
