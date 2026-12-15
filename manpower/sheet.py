@@ -83,6 +83,10 @@ TOTAL_TOLERANCE = Decimal('0.25')
 # others, so a tighter figure flags most of the register and says nothing.
 SPAN_TOLERANCE = Decimal('1.5')
 
+# A shift starting at or after 18:00, or before 06:00, is a night shift.
+NIGHT_FROM = 18
+NIGHT_UNTIL = 6
+
 SHIFT_RE = re.compile(
     r'^(?P<h1>\d{1,2})(?:[:.](?P<m1>\d{1,2}))?\s*(?P<p1>[ap])\.?m\.?'
     r'\s*(?:to|till|-|–|—)\s*'
@@ -168,6 +172,15 @@ def _to_time(hour, minute, meridiem):
     if meridiem.lower() == 'a' and h == 12:
         h = 0
     return time(h, mi)
+
+
+def is_night(start):
+    """A shift start -> was it a night shift? None where the shift text
+    could not be read: such a row is neither, and calling it a day shift
+    would make a night-shift plant look like a day-shift one."""
+    if start is None:
+        return False
+    return start.hour >= NIGHT_FROM or start.hour < NIGHT_UNTIL
 
 
 def _hours(text):
@@ -339,6 +352,7 @@ def parse(fileobj, filename=''):
             'designation': row['designation'][:120],
             'shift_text': row['shift_text'][:80],
             'shift_start': start, 'shift_end': end, 'span_minutes': minutes,
+            'is_night': is_night(start),
             'remark': row['remark'][:200],
             'is_week_off': is_week_off(row['remark'], work_date),
             **figures,

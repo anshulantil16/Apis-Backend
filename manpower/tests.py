@@ -66,6 +66,35 @@ class ShiftTimesAreTypedSixDifferentWays(TestCase):
                 self.assertEqual(parse_shift(text), (None, None, None))
 
 
+class DayAndNightAreDecidedOnceAtParseTime(TestCase):
+    """Stored on the row, never worked out in a query. The project rule is
+    never to ask the database what time it is, and a SQL hour expression
+    would file every unreadable shift as a day shift."""
+
+    def test_a_shift_starting_in_the_evening_is_a_night(self):
+        from .sheet import is_night
+        self.assertTrue(is_night(time(21, 30)))
+        self.assertTrue(is_night(time(18, 0)))
+        self.assertTrue(is_night(time(5, 30)))
+
+    def test_a_morning_start_is_not(self):
+        from .sheet import is_night
+        self.assertFalse(is_night(time(8, 23)))
+        self.assertFalse(is_night(time(13, 15)))
+
+    def test_a_shift_that_could_not_be_read_is_not_counted_as_either(self):
+        from .sheet import is_night
+        self.assertFalse(is_night(None))
+        rows, _p = parse(*sheet(REGISTER.replace('9:30PM TO 6:40AM', 'general shift')))
+        upender = next(r for r in rows if r['employee_name'] == 'UPENDER')
+        self.assertFalse(upender['is_night'])
+        self.assertIsNone(upender['span_minutes'])
+
+    def test_the_real_register_has_two_night_shifts(self):
+        rows, _p = parse(*sheet())
+        self.assertEqual(sum(1 for r in rows if r['is_night']), 2)
+
+
 class DatesAreDayFirst(TestCase):
     def test_the_first_of_november_is_not_the_eleventh_of_january(self):
         self.assertEqual(parse_date('01-11-2026'), date(2026, 11, 1))

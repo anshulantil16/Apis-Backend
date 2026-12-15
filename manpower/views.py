@@ -13,6 +13,7 @@ import os
 from datetime import datetime
 
 from django.db import transaction
+from django.db.models import Q
 from django.http import HttpResponse
 from rest_framework import status as http
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -34,7 +35,7 @@ ALLOWED_EXTS = ('.xlsx', '.csv')
 # it are computed over every row in scope, never over this slice.
 ROW_LIMIT = 3000
 FIELDS = ['work_date', 'department', 'employee_name', 'employee_code', 'designation',
-          'shift_text', 'shift_start', 'shift_end', 'span_minutes',
+          'shift_text', 'shift_start', 'shift_end', 'span_minutes', 'is_night',
           'shift_hours', 'extra_hours', 'total_hours', 'remark', 'is_week_off', 'issues']
 
 
@@ -64,7 +65,7 @@ def _row(r):
         'designation': r.designation, 'shiftText': r.shift_text,
         'shiftStart': r.shift_start.strftime('%H:%M') if r.shift_start else None,
         'shiftEnd': r.shift_end.strftime('%H:%M') if r.shift_end else None,
-        'spanMinutes': r.span_minutes,
+        'spanMinutes': r.span_minutes, 'night': r.is_night,
         'shiftHours': summary._f(r.shift_hours),
         'extraHours': summary._f(r.extra_hours),
         'totalHours': summary._f(r.total_hours),
@@ -99,6 +100,30 @@ def _scoped(request, user):
     upload = (request.query_params.get('upload') or '').strip()
     if upload.isdigit():
         rows = rows.filter(upload_id=int(upload))
+    designation = (request.query_params.get('designation') or '').strip()
+    if designation:
+        rows = rows.filter(designation__iexact=designation)
+    # A name or an employee number, whichever somebody typed. One box,
+    # because nobody knows which of the two they have in front of them.
+    search = (request.query_params.get('q') or '').strip()
+    if search:
+        rows = rows.filter(Q(employee_name__icontains=search)
+                           | Q(employee_code__icontains=search))
+    # Day / night reads the stored flag, never a SQL hour expression: a row
+    # whose shift text could not be read is neither, and an expression files
+    # every one of them as a day shift.
+    shift = (request.query_params.get('shift') or '').strip().lower()
+    if shift == 'night':
+        rows = rows.filter(is_night=True)
+    elif shift == 'day':
+        rows = rows.filter(is_night=False, shift_start__isnull=False)
+    elif shift == 'unknown':
+        rows = rows.filter(shift_start__isnull=True)
+    daytype = (request.query_params.get('daytype') or '').strip().lower()
+    if daytype == 'off':
+        rows = rows.filter(is_week_off=True)
+    elif daytype == 'working':
+        rows = rows.filter(is_week_off=False)
     return rows
 
 
@@ -221,8 +246,11 @@ class ManpowerDashboardView(PortalScopedAPIView):
         # carry, so a dropdown never answers "nothing" for half its options.
         departments = (ManpowerRow.objects.filter(upload__in=uploads)
                        .values_list('department', flat=True).distinct())
+        designations = (ManpowerRow.objects.filter(upload__in=uploads)
+                        .values_list('designation', flat=True).distinct())
         data['filters'] = {
             'departments': sorted({(d or '').strip() for d in departments if (d or '').strip()}),
+            'designations': sorted({(d or '').strip() for d in designations if (d or '').strip()}),
             'units': sorted({u.unit for u in uploads if u.unit}),
         }
         return Response(data)

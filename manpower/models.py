@@ -82,6 +82,13 @@ class ManpowerRow(models.Model):
     total_hours = models.DecimalField(max_digits=5, decimal_places=2, default=0)
 
     remark      = models.CharField(max_length=200, blank=True)
+    # A night shift, decided at parse time from the shift's start hour and
+    # stored rather than derived in a query. Two reasons: the project rule
+    # is never to ask the database what time it is, and a row whose shift
+    # text could not be read is neither day nor night -- a SQL expression
+    # would quietly file every one of them as a day shift.
+    is_night = models.BooleanField(default=False)
+
     # A weekly off or a holiday: on such a day the whole of Total is extra,
     # and that is what makes the two totalling rules differ. Set from the
     # remark, falling back to the day being a Sunday (see sheet.py).
@@ -99,6 +106,7 @@ class ManpowerRow(models.Model):
         indexes = [
             models.Index(fields=['work_date']),
             models.Index(fields=['department']),
+            models.Index(fields=['employee_code']),
         ]
 
     def __str__(self):

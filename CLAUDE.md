@@ -1017,6 +1017,12 @@ counts a fortnight of one man as fourteen people.
 attendance does: a number on a card, the same number in a chart and the
 same number in an export cannot be allowed to disagree.
 
+**Day or night is decided once at parse time and stored** (`ManpowerRow.
+is_night`), never worked out in a query. Two reasons: the project rule is
+never to ask the database what time it is, and a SQL hour expression would
+file every row whose shift text could not be read as a day shift. Such a
+row is neither, and the Shifts screen says how many there are.
+
 Re-uploading the same day does **not** replace it. Both uploads are kept
 and both are counted; the page lists them separately. Quietly replacing a
 day would lose the one somebody is about to ask about.

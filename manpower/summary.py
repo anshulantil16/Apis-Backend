@@ -15,9 +15,6 @@ from collections import defaultdict
 from decimal import Decimal
 
 ZERO = Decimal('0')
-# A shift starting at or after this hour, or before 06:00, is a night shift.
-NIGHT_FROM = 18
-NIGHT_UNTIL = 6
 
 
 def _f(value):
@@ -138,7 +135,7 @@ def _by_person(rows):
             'totalHours': _f(total), 'extraHours': _f(extra),
             'weekOffDays': len({r.work_date for r in group if r.is_week_off}),
             'longestDay': _f(max(r.total_hours for r in group)),
-            'nights': sum(1 for r in group if _is_night(r)),
+            'nights': sum(1 for r in group if r.is_night),
             'flagged': sum(1 for r in group if r.issues),
         })
     return sorted(out, key=lambda p: p['extraHours'], reverse=True)
@@ -154,12 +151,6 @@ def _by_designation(rows):
     return sorted(out, key=lambda d: d['totalHours'], reverse=True)
 
 
-def _is_night(row):
-    if row.shift_start is None:
-        return False
-    return row.shift_start.hour >= NIGHT_FROM or row.shift_start.hour < NIGHT_UNTIL
-
-
 def _shifts(rows):
     """Day against night, and when people actually start.
 
@@ -169,7 +160,7 @@ def _shifts(rows):
     like a day-shift one.
     """
     known = [r for r in rows if r.shift_start is not None]
-    night = [r for r in known if _is_night(r)]
+    night = [r for r in known if r.is_night]
     starts = defaultdict(int)
     for r in known:
         starts[r.shift_start.hour] += 1
