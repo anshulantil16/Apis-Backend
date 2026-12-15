@@ -95,6 +95,28 @@ class DayAndNightAreDecidedOnceAtParseTime(TestCase):
         self.assertEqual(sum(1 for r in rows if r['is_night']), 2)
 
 
+class TwentyFourHourShiftTimesAreReadOnlyWhereTheyAreUnambiguous(TestCase):
+    """A register that writes 20:00 to 08:00 is on a 24-hour clock and can
+    be read exactly. One that writes 8:00 to 5:00 is not -- it is a shift
+    somebody left the am/pm off, and either reading invents a shift nobody
+    typed. The second is left unparsed and reported."""
+
+    def test_a_twenty_four_hour_night_shift_is_read(self):
+        start, end, minutes = parse_shift('20:00 to 08:00')
+        self.assertEqual((start, end, minutes), (time(20, 0), time(8, 0), 720))
+
+    def test_a_twenty_four_hour_day_shift_is_read(self):
+        start, _end, minutes = parse_shift('09:30 - 18:00')
+        self.assertEqual((start, minutes), (time(9, 30), 510))
+
+    def test_two_small_hours_are_never_guessed_at(self):
+        self.assertEqual(parse_shift('8:00 to 5:00'), (None, None, None))
+        self.assertEqual(parse_shift('9:30 - 6:40'), (None, None, None))
+
+    def test_an_impossible_clock_is_refused(self):
+        self.assertEqual(parse_shift('25:00 to 14:00'), (None, None, None))
+
+
 class DatesAreDayFirst(TestCase):
     def test_the_first_of_november_is_not_the_eleventh_of_january(self):
         self.assertEqual(parse_date('01-11-2026'), date(2026, 11, 1))
@@ -173,6 +195,19 @@ class WhatCheckSaysAboutARow(TestCase):
 
     def test_a_row_with_no_employee_number_is_flagged_but_still_loaded(self):
         self.assertIn('cannot be matched', check(self.row(employee_code=''))[0])
+
+    def test_a_rest_day_actually_taken_is_not_a_finding(self):
+        """A weekly off with no hours on it is somebody's day off, which is
+        the ordinary case. Reporting it put most of a continuous plant's
+        register on the needs-a-look list."""
+        self.assertEqual(check(self.row(is_week_off=True, remark='Weekly Off',
+                                        shift_hours=Decimal('0'), extra_hours=Decimal('0'),
+                                        total_hours=Decimal('0'))), [])
+
+    def test_a_working_day_with_nothing_on_it_still_is(self):
+        issues = check(self.row(shift_hours=Decimal('0'), extra_hours=Decimal('0'),
+                                total_hours=Decimal('0')))
+        self.assertIn('No hours recorded', issues[0])
 
 
 class NothingIsHalfLoaded(TestCase):
@@ -307,6 +342,47 @@ class WhatTheDashboardSays(TestCase):
         self.assertEqual(kinds.get('unreadable'), 1)
         self.assertNotIn('span', kinds)
         self.assertNotIn('total', kinds)
+
+    def test_three_typos_on_one_row_are_still_one_row(self):
+        """The count is of rows, not of sentences. Counting sentences
+        reported three rows where the register has one, so the figure did
+        not add up against the register underneath it."""
+        rows, _p = parse(*sheet(REGISTER.replace(',8.5,1.62,10.12,', ',a,b,c,')))
+        upload = ManpowerUpload.objects.create(row_count=len(rows))
+        ManpowerRow.objects.bulk_create([ManpowerRow(upload=upload, **r) for r in rows])
+        data = build(ManpowerRow.objects.filter(upload=upload))
+        kinds = {i['key']: i['rows'] for i in data['issues']}
+        self.assertEqual(kinds.get('unreadable'), 1)
+
+    def test_a_rest_day_taken_is_not_an_off_day_worked(self):
+        """Both rows are marked "Weekly Off". One has hours on it and is
+        somebody who came in; the other is the day off itself. Counting
+        them together turned every rest day into an overtime figure, and
+        it is the one tile a plant head reads first."""
+        rows, _p = parse(*sheet(
+            REGISTER + '01-11-2026,DATES,Rahul,RK00400,Worker,,0,0,0,Weekly Off\n'))
+        upload = ManpowerUpload.objects.create(row_count=len(rows))
+        ManpowerRow.objects.bulk_create([ManpowerRow(upload=upload, **r) for r in rows])
+        head = build(ManpowerRow.objects.filter(upload=upload))['headline']
+        self.assertEqual(head['weekOffRows'], 3)       # the three who came in
+        self.assertEqual(head['restDays'], 1)          # the one who did not
+
+    def test_the_average_shift_skips_the_days_nobody_worked(self):
+        rows, _p = parse(*sheet(
+            REGISTER + '01-11-2026,DATES,Rahul,RK00400,Worker,,0,0,0,Weekly Off\n'))
+        upload = ManpowerUpload.objects.create(row_count=len(rows))
+        ManpowerRow.objects.bulk_create([ManpowerRow(upload=upload, **r) for r in rows])
+        head = build(ManpowerRow.objects.filter(upload=upload))['headline']
+        self.assertEqual(head['avgHoursPerDay'], round(58.25 / 6, 2))
+
+    def test_a_shift_spelling_it_cannot_read_is_printed_back(self):
+        """Otherwise the Shifts screen can say three thousand rows were
+        unreadable and nothing on the page can say which spelling did it."""
+        rows, _p = parse(*sheet(REGISTER.replace('9:30PM TO 6:40AM', 'Nite shift')))
+        upload = ManpowerUpload.objects.create(row_count=len(rows))
+        ManpowerRow.objects.bulk_create([ManpowerRow(upload=upload, **r) for r in rows])
+        data = build(ManpowerRow.objects.filter(upload=upload))
+        self.assertEqual(data['unreadShifts'], [{'text': 'Nite shift', 'rows': 1}])
 
     def test_an_empty_scope_answers_a_shape_rather_than_nothing(self):
         """A screen reading .headline off an empty answer must not crash."""

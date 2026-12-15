@@ -13,7 +13,7 @@ import os
 from datetime import datetime
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Max, Min, Q
 from django.http import HttpResponse
 from rest_framework import status as http
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -119,9 +119,14 @@ def _scoped(request, user):
         rows = rows.filter(is_night=False, shift_start__isnull=False)
     elif shift == 'unknown':
         rows = rows.filter(shift_start__isnull=True)
+    # `off` is every row marked as a weekly off, rest days included;
+    # `offworked` is only the ones somebody came in for. They are different
+    # questions and the screen offers both by name.
     daytype = (request.query_params.get('daytype') or '').strip().lower()
     if daytype == 'off':
         rows = rows.filter(is_week_off=True)
+    elif daytype == 'offworked':
+        rows = rows.filter(is_week_off=True, total_hours__gt=0)
     elif daytype == 'working':
         rows = rows.filter(is_week_off=False)
     return rows
@@ -242,16 +247,37 @@ class ManpowerDashboardView(PortalScopedAPIView):
         data = summary.build(rows)
         uploads = list(_visible(user))
         data['uploads'] = [_upload(u, user) for u in uploads]
-        # The filter dropdowns offer only what the loaded rows actually
-        # carry, so a dropdown never answers "nothing" for half its options.
-        departments = (ManpowerRow.objects.filter(upload__in=uploads)
-                       .values_list('department', flat=True).distinct())
-        designations = (ManpowerRow.objects.filter(upload__in=uploads)
-                        .values_list('designation', flat=True).distinct())
+        # The filter rail offers only what the loaded registers actually
+        # carry, so no control can be set to something that answers nothing.
+        # Deliberately measured over EVERY visible row, not over the rows the
+        # current filters left -- a dropdown that shrank as you used it would
+        # take away the option you needed to get back.
+        all_rows = ManpowerRow.objects.filter(upload__in=uploads)
+        departments = all_rows.values_list('department', flat=True).distinct()
+        designations = all_rows.values_list('designation', flat=True).distinct()
+        span = all_rows.aggregate(first=Min('work_date'), last=Max('work_date'))
         data['filters'] = {
             'departments': sorted({(d or '').strip() for d in departments if (d or '').strip()}),
             'designations': sorted({(d or '').strip() for d in designations if (d or '').strip()}),
             'units': sorted({u.unit for u in uploads if u.unit}),
+            # The dates the register covers. The page clamps its date boxes to
+            # this and anchors its presets on `last`, because "the last 7 days"
+            # has to mean the last seven days OF THE REGISTER -- measured
+            # against today it answers nothing the moment the sheet is a month
+            # old, which is the ordinary case.
+            'span': {'first': span['first'].isoformat() if span['first'] else None,
+                     'last': span['last'].isoformat() if span['last'] else None},
+            # Which of the fixed choices exist at all. Day/night reads the
+            # stored flag for the reason in the model.
+            'shifts': {
+                'day': all_rows.filter(is_night=False, shift_start__isnull=False).exists(),
+                'night': all_rows.filter(is_night=True).exists(),
+                'unknown': all_rows.filter(shift_start__isnull=True).exists(),
+            },
+            'daytypes': {
+                'working': all_rows.filter(is_week_off=False).exists(),
+                'off': all_rows.filter(is_week_off=True).exists(),
+            },
         }
         return Response(data)
 

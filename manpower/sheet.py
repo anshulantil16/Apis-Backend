@@ -93,6 +93,16 @@ SHIFT_RE = re.compile(
     r'(?P<h2>\d{1,2})(?:[:.](?P<m2>\d{1,2}))?\s*(?P<p2>[ap])\.?m\.?$',
     re.IGNORECASE)
 
+# The same thing written on a 24-hour clock, with no am/pm at all. Read
+# ONLY where one of the two hours is 13 or more, which is what makes it a
+# 24-hour clock and not an ambiguity: "20:00 to 08:00" can mean one thing,
+# while "8:00 to 5:00" could be a day shift or a night one and is left
+# unparsed rather than guessed at.
+CLOCK_RE = re.compile(
+    r'^(?P<h1>\d{1,2})[:.](?P<m1>\d{2})\s*(?:to|till|-|–|—)\s*'
+    r'(?P<h2>\d{1,2})[:.](?P<m2>\d{2})$',
+    re.IGNORECASE)
+
 DATE_FORMATS = ('%d-%m-%Y', '%d/%m/%Y', '%Y-%m-%d', '%d-%m-%y', '%d/%m/%y',
                 '%d.%m.%Y', '%d-%b-%Y', '%d %b %Y', '%d-%B-%Y')
 
@@ -150,17 +160,37 @@ def parse_shift(text):
     if not text:
         return None, None, None
     m = SHIFT_RE.match(text)
-    if not m:
-        return None, None, None
-    try:
-        start = _to_time(m.group('h1'), m.group('m1'), m.group('p1'))
-        end = _to_time(m.group('h2'), m.group('m2'), m.group('p2'))
-    except ValueError:
-        return None, None, None
+    if m:
+        try:
+            start = _to_time(m.group('h1'), m.group('m1'), m.group('p1'))
+            end = _to_time(m.group('h2'), m.group('m2'), m.group('p2'))
+        except ValueError:
+            return None, None, None
+    else:
+        start, end = _clock(text)
+        if start is None:
+            return None, None, None
     minutes = (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute)
     if minutes <= 0:
         minutes += 24 * 60
     return start, end, minutes
+
+
+def _clock(text):
+    """A 24-hour "20:00 to 08:00" -> two times, or (None, None).
+
+    Refused where both hours are 12 or under: that is not a 24-hour clock,
+    it is a shift somebody left the am/pm off, and reading "8:00 to 5:00"
+    either way invents a shift nobody typed.
+    """
+    m = CLOCK_RE.match(text)
+    if not m:
+        return None, None
+    h1, mi1 = int(m.group('h1')), int(m.group('m1'))
+    h2, mi2 = int(m.group('h2')), int(m.group('m2'))
+    if max(h1, h2) < 13 or h1 > 23 or h2 > 23 or mi1 > 59 or mi2 > 59:
+        return None, None
+    return time(h1, mi1), time(h2, mi2)
 
 
 def _to_time(hour, minute, meridiem):
@@ -268,8 +298,11 @@ def check(row, readable=True):
             issues.append(f'Total {total} against {hrs}h {mins:02d}m between the shift times.')
     if not row['employee_code']:
         issues.append('No employee number, so this row cannot be matched to HRMS or Saviour.')
-    if readable and total <= 0:
-        issues.append('No hours recorded against this person.')
+    # A weekly off with no hours on it is a rest day taken, which is the
+    # ordinary case and not a finding. Only a row on a WORKING day with
+    # nothing against it is worth somebody's attention.
+    if readable and total <= 0 and not row['is_week_off']:
+        issues.append('No hours recorded against this person on a working day.')
     return issues
 
 

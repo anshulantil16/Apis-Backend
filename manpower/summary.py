@@ -32,7 +32,8 @@ def build(rows):
     rows = list(rows)
     if not rows:
         return {'empty': True, 'headline': _headline([]), 'byDepartment': [], 'byDate': [],
-                'byPerson': [], 'byDesignation': [], 'shifts': _shifts([]), 'issues': []}
+                'byPerson': [], 'byDesignation': [], 'shifts': _shifts([]), 'issues': [],
+                'unreadShifts': []}
 
     return {
         'empty': False,
@@ -43,6 +44,7 @@ def build(rows):
         'byDesignation': _by_designation(rows),
         'shifts': _shifts(rows),
         'issues': _issues(rows),
+        'unreadShifts': _unread_shifts(rows),
     }
 
 
@@ -50,12 +52,18 @@ def _headline(rows):
     if not rows:
         return {'people': 0, 'rows': 0, 'days': 0, 'departments': 0, 'totalHours': 0,
                 'extraHours': 0, 'shiftHours': 0, 'extraShare': 0, 'avgHoursPerDay': 0,
-                'weekOffRows': 0, 'weekOffHours': 0, 'flagged': 0,
+                'weekOffRows': 0, 'weekOffHours': 0, 'restDays': 0, 'flagged': 0,
                 'from': None, 'to': None}
     dates = {r.work_date for r in rows}
     total = sum((r.total_hours for r in rows), ZERO)
     extra = sum((r.extra_hours for r in rows), ZERO)
-    off = [r for r in rows if r.is_week_off]
+    # A weekly off row with hours on it is somebody who CAME IN on their own
+    # off day. One with no hours is the day off itself, which is the
+    # ordinary case -- counting those as well turned every rest day in a
+    # continuous plant into an overtime figure.
+    off = [r for r in rows if _came_in_on_an_off_day(r)]
+    rest = sum(1 for r in rows if r.is_week_off) - len(off)
+    worked = [r for r in rows if r.total_hours > 0]
     return {
         'people': len({person_key(r) for r in rows}),
         'rows': len(rows),
@@ -68,15 +76,32 @@ def _headline(rows):
         # is the figure the plant heads asked for in one word: how much of
         # the month was overtime.
         'extraShare': _f(extra / total * 100) if total else 0,
-        'avgHoursPerDay': _f(total / len(rows)),
+        # Averaged over the rows that HAVE hours, never over every row: a
+        # register carrying rest days divides by days nobody worked and
+        # reports a shift length nobody works.
+        'avgHoursPerDay': _f(total / len(worked)) if worked else 0,
         # Days somebody came in on their weekly off. Counted separately
         # because it is the cost nobody sees in a monthly hours figure.
         'weekOffRows': len(off),
         'weekOffHours': _f(sum((r.total_hours for r in off), ZERO)),
+        # Rest days taken. Not a problem and not overtime -- reported only
+        # so the two kinds of weekly-off row are never read as one.
+        'restDays': rest,
         'flagged': sum(1 for r in rows if r.issues),
         'from': min(dates).isoformat(),
         'to': max(dates).isoformat(),
     }
+
+
+def _came_in_on_an_off_day(row):
+    """Marked as a weekly off AND with hours against it.
+
+    The marking alone says only that the person was not rostered. Every
+    screen that says "weekly offs worked" means this -- a plant where most
+    people take their off day would otherwise read as one where nobody
+    does.
+    """
+    return row.is_week_off and row.total_hours > 0
 
 
 def _group(rows, label):
@@ -99,7 +124,7 @@ def _by_department(rows):
             # Hours per person over the whole window, so two departments of
             # different size are comparable at a glance.
             'hoursPerPerson': _f(total / people) if people else 0,
-            'weekOffRows': sum(1 for r in group if r.is_week_off),
+            'weekOffRows': sum(1 for r in group if _came_in_on_an_off_day(r)),
             'flagged': sum(1 for r in group if r.issues),
         })
     return sorted(out, key=lambda d: d['totalHours'], reverse=True)
@@ -114,8 +139,10 @@ def _by_date(rows):
             'date': day.isoformat(),
             'people': len({person_key(r) for r in group}),
             'totalHours': _f(total), 'extraHours': _f(extra),
-            'weekOffRows': sum(1 for r in group if r.is_week_off),
-            # Sunday is the weekly off here; Saturday is a working day.
+            'weekOffRows': sum(1 for r in group if _came_in_on_an_off_day(r)),
+            # Marked only so the trend charts can rule a line on it. It is
+            # NOT a claim that anybody was off: the weekly off is per person
+            # and the Remark column is the only authority on it.
             'isSunday': day.weekday() == 6,
         })
     return sorted(out, key=lambda d: d['date'])
@@ -133,7 +160,7 @@ def _by_person(rows):
             'designation': first.designation,
             'days': len({r.work_date for r in group}),
             'totalHours': _f(total), 'extraHours': _f(extra),
-            'weekOffDays': len({r.work_date for r in group if r.is_week_off}),
+            'weekOffDays': len({r.work_date for r in group if _came_in_on_an_off_day(r)}),
             'longestDay': _f(max(r.total_hours for r in group)),
             'nights': sum(1 for r in group if r.is_night),
             'flagged': sum(1 for r in group if r.issues),
@@ -173,6 +200,24 @@ def _shifts(rows):
     }
 
 
+def _unread_shifts(rows):
+    """The shift spellings the parser did not recognise, commonest first.
+
+    Without this the Shifts screen can say 3,194 rows were unreadable and
+    nothing can say WHY -- and the answer is always one or two spellings
+    the register uses and the parser has not been taught. Printing the
+    actual text turns a dead end into a one-line fix. Capped at 20: past
+    that it is a list nobody reads.
+    """
+    counts = defaultdict(int)
+    for r in rows:
+        text = (r.shift_text or '').strip()
+        if text and r.shift_start is None:
+            counts[text] += 1
+    top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:20]
+    return [{'text': text, 'rows': n} for text, n in top]
+
+
 def _issues(rows):
     """Every kind of problem found, with how many rows carry it.
 
@@ -205,12 +250,18 @@ def _issues(rows):
          'These rows cannot be matched back to HRMS or Saviour.'),
         ('hours', 'No hours recorded', 'The row is there but the total is nil.'),
     ]
-    counts = defaultdict(int)
-    for r in rows:
+    # Counted as ROWS, not as sentences. One row can carry three unreadable
+    # figures -- shift, extra and total all mistyped -- and counting the
+    # sentences reported three rows where there is one, which then does not
+    # add up against the register underneath it.
+    # Keyed on the row's position rather than its pk, so this answers the
+    # same way for rows that have not been saved yet (the tests do that).
+    counts = defaultdict(set)
+    for i, r in enumerate(rows):
         for text in (r.issues or []):
-            counts[_kind(text)] += 1
+            counts[_kind(text)].add(i)
     return sorted(
-        [{'key': key, 'label': label, 'why': why, 'rows': counts[key]}
+        [{'key': key, 'label': label, 'why': why, 'rows': len(counts[key])}
          for key, label, why in kinds if counts.get(key)],
         key=lambda i: i['rows'], reverse=True)
 

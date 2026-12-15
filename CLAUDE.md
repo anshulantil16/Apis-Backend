@@ -1023,6 +1023,40 @@ never to ask the database what time it is, and a SQL hour expression would
 file every row whose shift text could not be read as a day shift. Such a
 row is neither, and the Shifts screen says how many there are.
 
+**A weekly off with no hours on it is a rest day taken, not a finding and
+not overtime.** `check()` reports "no hours recorded" only on a *working*
+day, and `summary._came_in_on_an_off_day()` is what every "weekly offs
+worked" figure counts — marked as an off day **and** with hours against
+it. Counting the marking alone turned every rest day in a continuous plant
+into an overtime figure, on the one tile a plant head reads first.
+`headline.restDays` reports the other kind beside it; the two are never
+added together. The `daytype` filter offers both by name (`off` is every
+marked row, `offworked` only the ones somebody came in for).
+
+`avgHoursPerDay` divides by the rows that **have** hours, never by every
+row — dividing by days nobody worked reports a shift length nobody works.
+
+**`summary._issues()` counts rows, not sentences.** One row can carry three
+unreadable figures (shift, extra and total all mistyped) and counting the
+sentences reported three rows where the register has one.
+
+**Shift spellings that could not be read are printed back**
+(`summary._unread_shifts()`, commonest first, capped at 20). Without it the
+Shifts screen can say three thousand rows were unreadable and nothing can
+say which spelling did it — on the first real month, three quarters of the
+rows were unparsed and the page was a dead end. `CLOCK_RE` now also reads a
+24-hour "20:00 to 08:00", but **only where one hour is 13 or more**: "8:00
+to 5:00" is a shift somebody left the am/pm off and either reading invents
+a shift nobody typed.
+
+The dashboard's `filters` block says what the loaded registers actually
+contain — the departments and designations present, the `span` of dates
+they cover, and which day/night and working/off choices exist at all — so
+the page can refuse to offer a filter whose only answer is nothing. It is
+measured over **every visible row**, never over the filtered ones: a
+dropdown that shrank as you used it would take away the option you needed
+to get back.
+
 Re-uploading the same day does **not** replace it. Both uploads are kept
 and both are counted; the page lists them separately. Quietly replacing a
 day would lose the one somebody is about to ask about.
