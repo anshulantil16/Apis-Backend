@@ -227,7 +227,15 @@ def dev_mail_dir():
 
 
 def _connection():
-    """The HR letters account, as the other letters use."""
+    """The account this reminder goes out from.
+
+    `FSSAI_EMAIL_HOST_USER` / `_PASSWORD` where they are set, and the HR
+    letters account otherwise -- which is what it used before and what it
+    still does on a server that has not been given the pair. This mail
+    leaves the company (it goes to customers' own contacts on a schedule
+    with nobody watching), so the account it is sent from is worth being
+    able to choose without moving the letters with it.
+    """
     from django.core.mail import get_connection
     if getattr(settings, 'EMAIL_DEV_ONLY', False):
         # No mail account on this machine. The console backend would print the
@@ -239,8 +247,8 @@ def _connection():
                               file_path=dev_mail_dir())
     return get_connection(
         host=settings.EMAIL_HOST, port=settings.EMAIL_PORT,
-        username=settings.OFFER_LETTER_EMAIL_HOST_USER,
-        password=settings.OFFER_LETTER_EMAIL_HOST_PASSWORD,
+        username=settings.FSSAI_EMAIL_HOST_USER,
+        password=settings.FSSAI_EMAIL_HOST_PASSWORD,
         use_tls=settings.EMAIL_USE_TLS, timeout=30,
     )
 
@@ -264,7 +272,7 @@ def send(kind, recipients, sent_by='', today=None):
     errors = []
     try:
         conn = _connection()
-        sender = settings.OFFER_LETTER_EMAIL_HOST_USER or settings.DEFAULT_FROM_EMAIL
+        sender = settings.FSSAI_EMAIL_HOST_USER or settings.DEFAULT_FROM_EMAIL
         for r in recipients:
             subject, text, html = build_mail(r.get('name', ''), today, expired, expiring,
                                              cfg.signed_by)

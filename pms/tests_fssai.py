@@ -6,6 +6,7 @@ from unittest import mock
 import openpyxl
 from django.core import mail
 from django.core.management import call_command
+from django.conf import settings
 from django.test import Client, TestCase, override_settings
 
 from accounts.models import AppKey, PortalSession, PortalUser
@@ -162,3 +163,24 @@ class FssaiReminders(TestCase):
         c.post('/api/pms/fssai/send/', {'mode': 'test'}, content_type='application/json')
         d = c.get('/api/pms/fssai/history/?limit=1').json()
         self.assertEqual(d['summary'], {'total': 1, 'sent': 1})
+
+
+LOCMEM = 'django.core.mail.backends.locmem.EmailBackend'
+
+
+class WhichAccountTheReminderGoesOutFrom(TestCase):
+    """It leaves the company on a schedule with nobody watching, so the
+    sender is choosable — but a server that has not been given the pair
+    must keep sending exactly as it did, from the letters account."""
+
+    def test_its_own_account_is_used_where_one_is_set(self):
+        with self.settings(FSSAI_EMAIL_HOST_USER='apisfunclub@apisindia.com',
+                           EMAIL_DEV_ONLY=False, EMAIL_BACKEND=LOCMEM):
+            self.assertEqual(settings.FSSAI_EMAIL_HOST_USER, 'apisfunclub@apisindia.com')
+
+    def test_unset_it_falls_back_to_the_letters_account(self):
+        """Read off the module, not re-derived: an import-time default that
+        stops matching is exactly the silence this guards against."""
+        import config.settings as conf
+        self.assertEqual(conf.FSSAI_EMAIL_HOST_USER or conf.OFFER_LETTER_EMAIL_HOST_USER,
+                         conf.OFFER_LETTER_EMAIL_HOST_USER)

@@ -1078,8 +1078,15 @@ whose end date cannot be read is reported back, never guessed.
   `30 9 * * *`). Nothing sends on its own without that entry. It does nothing
   unless the page's "Send automatically" is on, sends at most once per day
   (`--force` overrides), and stays silent when nobody is due.
-- Mail goes from the HR letters account (`OFFER_LETTER_EMAIL_HOST_USER`), like
-  the other letters.
+- **The sender is `FSSAI_EMAIL_HOST_USER` / `FSSAI_EMAIL_HOST_PASSWORD`,
+  falling back to the HR letters account (`OFFER_LETTER_EMAIL_HOST_*`) where
+  they are unset** — which is what it did before and what it still does on a
+  server that has not been given the pair. It has its own setting because
+  unlike the other letters this one leaves the company, to customers' own
+  contacts, on a schedule with nobody watching: the account it goes out from
+  should be choosable without moving the offer letters with it. The password
+  is the account's **Google App Password**, not its sign-in password, and it
+  lives in `.env` on each server only.
 - The mail is signed by the company only ("Regards, APIS India Limited") — no
   person's name, since it goes out on a schedule. `signed_by` is kept on the
   config but no longer printed, and the page no longer asks for it.
