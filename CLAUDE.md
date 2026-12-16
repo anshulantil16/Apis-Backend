@@ -946,3 +946,147 @@ for whoever writes the next date query. The test to write is that the
 generated SQL converts no zones at all — SQLite has no such gap, so that
 invariant is the only part of this testable from a developer machine. See
 `AdminLoginStatsTests.test_it_never_asks_the_DATABASE_to_convert_time_zones`.
+
+## Plant Manpower (`manpower/`) — the register adds up two different ways
+
+The plants keep a daily manpower register by hand, one row per person per
+day. It stays the input: somebody uploads a day, a week or a month and the
+rows are kept as a batch, the way the CTC Calculator keeps candidates.
+Gated on `AppKey.MANPOWER` (`'manpower'`), because a register carries every
+worker's hours and who came in on their weekly off.
+
+**Two totalling rules, and both are right:**
+
+```
+working day    Total = shift hours (8.5) + extra hours
+weekly off     Total = extra hours alone
+```
+
+On a weekly off the person is not on shift at all, so every hour worked is
+extra and there is no 8.5 to add. Verified against the real 01-11-2026
+register: all 12 rows satisfy one rule or the other exactly.
+
+**The weekly off is per person, not per date, and the remark is the only
+authority.** `sheet.is_week_off()` reads the Remark column and nothing
+else. 01-11-2026 is itself a Sunday, and on that one day Quality wrote
+"Sunday" against its rows and totalled extra-only, while Maintenance left
+the remark blank and totalled 8.5 + extra. A first cut fell back to "a
+Sunday with a blank remark is the weekly off" and flagged eight correctly
+filled Maintenance rows as wrong. A continuous plant rosters its off days
+across the week, so the calendar cannot answer this and must not try.
+
+Where a blank-remark row is nonetheless totalled as an off day, `check()`
+says exactly that and asks for the remark — it never re-decides the
+arithmetic. That distinction is load-bearing: a row totalled by the *other*
+rule is a paperwork problem, a row matching *neither* is an arithmetic one,
+and reporting both the same way produced a "needs a look" list mostly full
+of rows that were filled in correctly.
+
+**Nothing is rejected for disagreeing with itself.** The register is a
+record of what the plant filed, and a row that does not add up is the most
+useful thing on the dashboard. **Only a row with no readable date or no
+name stops the upload**, because it cannot be placed — and then nothing at
+all is stored, so a half-loaded register never has to be untangled.
+
+That rule shipped with a hole in it and a real register found it within the
+hour: a non-numeric hours cell was raised as a *file* problem, so one cell
+reading `10..5` refused all 2,699 rows. An hours typo is a problem with the
+row, and that row is precisely what somebody needs to see. It now loads,
+counts no hours, and says why. **The figure is never recovered** — `10..5`
+is 10.5 or 10.05 and nothing here can tell which, and a guessed hour lands
+in somebody's overtime.
+
+Where a figure could not be read, `check(readable=False)` skips the
+arithmetic entirely. "Total 0 follows neither rule" on top of the typo is a
+second sentence about the same mistake.
+
+Six spellings of a shift time appear in one day of one plant and all six
+are read (`SHIFT_RE`): colon or full stop, any case for am/pm, "TO"/"To"/
+"to", and the space before the second time optional. Anything outside those
+shapes is left unparsed and reported — **never guessed**, because a guessed
+shift produces an on-site span nobody can check. A shift ending earlier
+than it started runs into the next day.
+
+A person is identified by employee number **where they have one, and by
+name where they do not**. Four code formats appear (`RK00039`, `C002527`,
+`NP000022`, a bare `7`) and some rows carry none, so counting by code alone
+merges every code-less row into one phantom worker, and counting rows
+counts a fortnight of one man as fourteen people.
+
+`summary.py` computes every figure the screen draws, for the same reason
+attendance does: a number on a card, the same number in a chart and the
+same number in an export cannot be allowed to disagree.
+
+**Day or night is decided once at parse time and stored** (`ManpowerRow.
+is_night`), never worked out in a query. Two reasons: the project rule is
+never to ask the database what time it is, and a SQL hour expression would
+file every row whose shift text could not be read as a day shift. Such a
+row is neither, and the Shifts screen says how many there are.
+
+**A weekly off with no hours on it is a rest day taken, not a finding and
+not overtime.** `check()` reports "no hours recorded" only on a *working*
+day, and `summary._came_in_on_an_off_day()` is what every "weekly offs
+worked" figure counts — marked as an off day **and** with hours against
+it. Counting the marking alone turned every rest day in a continuous plant
+into an overtime figure, on the one tile a plant head reads first.
+`headline.restDays` reports the other kind beside it; the two are never
+added together. The `daytype` filter offers both by name (`off` is every
+marked row, `offworked` only the ones somebody came in for).
+
+`avgHoursPerDay` divides by the rows that **have** hours, never by every
+row — dividing by days nobody worked reports a shift length nobody works.
+
+**`summary._issues()` counts rows, not sentences.** One row can carry three
+unreadable figures (shift, extra and total all mistyped) and counting the
+sentences reported three rows where the register has one.
+
+**Shift spellings that could not be read are printed back**
+(`summary._unread_shifts()`, commonest first, capped at 20). Without it the
+Shifts screen can say three thousand rows were unreadable and nothing can
+say which spelling did it — on the first real month, three quarters of the
+rows were unparsed and the page was a dead end. `CLOCK_RE` now also reads a
+24-hour "20:00 to 08:00", but **only where one hour is 13 or more**: "8:00
+to 5:00" is a shift somebody left the am/pm off and either reading invents
+a shift nobody typed.
+
+The dashboard's `filters` block says what the loaded registers actually
+contain — the departments and designations present, the `span` of dates
+they cover, and which day/night and working/off choices exist at all — so
+the page can refuse to offer a filter whose only answer is nothing. It is
+measured over **every visible row**, never over the filtered ones: a
+dropdown that shrank as you used it would take away the option you needed
+to get back.
+
+Re-uploading the same day does **not** replace it. Both uploads are kept
+and both are counted; the page lists them separately. Quietly replacing a
+day would lose the one somebody is about to ask about.
+## FSSAI licence reminders (`pms/fssai.py`) — the daily mail needs cron
+
+Letters Generator › FSSAI License Reminder. The ERP customer sheet is uploaded
+and **replaces** `FssaiCustomer` whole; each mail lists customers whose end
+date is before today (EXPIRED) or within `WARN_DAYS` = 2 (today included).
+Dates in the sheet are **day-first** (`04-09-26` is 4 September 2026); a row
+whose end date cannot be read is reported back, never guessed.
+
+- Each recipient gets their **own** mail ("Dear <name>"), so nobody sees the
+  others. At most `MAX_RECIPIENTS` (5), saved on `FssaiReminderConfig`.
+- Every endpoint needs the Letters Generator grant (`AppKey.OFFER_LETTERS`),
+  not just a session — the recipients setting decides where a customer list
+  is mailed. Settings changes and sends are written to `ActivityLog`.
+- "Test to me" sends only to the caller's own directory address.
+- **The daily send is `manage.py send_fssai_reminders`, run from cron** (e.g.
+  `30 9 * * *`). Nothing sends on its own without that entry. It does nothing
+  unless the page's "Send automatically" is on, sends at most once per day
+  (`--force` overrides), and stays silent when nobody is due.
+- **The sender is `FSSAI_EMAIL_HOST_USER` / `FSSAI_EMAIL_HOST_PASSWORD`,
+  falling back to the HR letters account (`OFFER_LETTER_EMAIL_HOST_*`) where
+  they are unset** — which is what it did before and what it still does on a
+  server that has not been given the pair. It has its own setting because
+  unlike the other letters this one leaves the company, to customers' own
+  contacts, on a schedule with nobody watching: the account it goes out from
+  should be choosable without moving the offer letters with it. The password
+  is the account's **Google App Password**, not its sign-in password, and it
+  lives in `.env` on each server only.
+- The mail is signed by the company only ("Regards, APIS India Limited") — no
+  person's name, since it goes out on a schedule. `signed_by` is kept on the
+  config but no longer printed, and the page no longer asks for it.

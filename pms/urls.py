@@ -12,6 +12,7 @@ from .views import (
     WelcomeAboardPreviewView, WelcomeAboardCreateView, WelcomeAboardSendView,
     WelcomeAboardPDFView, WelcomeAboardHistoryView, WelcomeAboardRecipientsView,
     WelcomeAboardFromCtcView, WelcomeAboardOptionsView,
+    FssaiStateView, FssaiUploadView, FssaiSettingsView, FssaiSendView, FssaiHistoryView,
 )
 
 urlpatterns = [
@@ -60,4 +61,10 @@ urlpatterns = [
     path('welcome/options/',              WelcomeAboardOptionsView.as_view()),
     path('welcome/<int:welcome_id>/send/', WelcomeAboardSendView.as_view()),
     path('welcome/<int:welcome_id>/pdf/',  WelcomeAboardPDFView.as_view()),
+    # FSSAI licence reminders (Letters Generator component #5)
+    path('fssai/',           FssaiStateView.as_view()),
+    path('fssai/upload/',    FssaiUploadView.as_view()),
+    path('fssai/settings/',  FssaiSettingsView.as_view()),
+    path('fssai/send/',      FssaiSendView.as_view()),
+    path('fssai/history/',   FssaiHistoryView.as_view()),
 ]

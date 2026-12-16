@@ -65,6 +65,7 @@ INSTALLED_APPS = [
     'marketwatch',
     'insurance',
     'attendance',
+    'manpower',
 ]
 
 MIDDLEWARE = [
@@ -373,3 +374,11 @@ PORTAL_DEV_LOGIN = os.getenv('PORTAL_DEV_LOGIN', '') == '1'
 # used for PMS login OTPs. Falls back to the shared account above if unset.
 OFFER_LETTER_EMAIL_HOST_USER = os.getenv('OFFER_LETTER_EMAIL_HOST_USER') or EMAIL_HOST_USER
 OFFER_LETTER_EMAIL_HOST_PASSWORD = os.getenv('OFFER_LETTER_EMAIL_HOST_PASSWORD') or EMAIL_HOST_PASSWORD
+
+# The FSSAI licence reminder goes out on a schedule, to customers' own
+# contacts rather than to colleagues, so it is given its own sender rather
+# than borrowing the letters account by accident. Unset, it falls back to
+# that account exactly as before, so nothing changes until it is filled in.
+FSSAI_EMAIL_HOST_USER = os.getenv('FSSAI_EMAIL_HOST_USER') or OFFER_LETTER_EMAIL_HOST_USER
+FSSAI_EMAIL_HOST_PASSWORD = (os.getenv('FSSAI_EMAIL_HOST_PASSWORD')
+                             or OFFER_LETTER_EMAIL_HOST_PASSWORD)

@@ -56,6 +56,10 @@ class AppKey(models.TextChoices):
     CHAT           = 'chat',           'Messages'
     INSURANCE      = 'insurance',      'Medical Insurance'
     ATTENDANCE     = 'attendance',     'Attendance'
+    # The plants' daily manpower register, uploaded as a sheet. Granted
+    # rather than open, because a register carries every worker's hours and
+    # who came in on their weekly off.
+    MANPOWER       = 'manpower',       'Plant Manpower'
     # Who signs in to the intranet, day by day. A superadmin always has it;
     # anyone else only when granted (accounts/views.py AdminLoginStatsView).
     SIGN_INS       = 'sign-ins',       'Sign-ins'
