@@ -1080,3 +1080,6 @@ whose end date cannot be read is reported back, never guessed.
   (`--force` overrides), and stays silent when nobody is due.
 - Mail goes from the HR letters account (`OFFER_LETTER_EMAIL_HOST_USER`), like
   the other letters.
+- The mail is signed by the company only ("Regards, APIS India Limited") — no
+  person's name, since it goes out on a schedule. `signed_by` is kept on the
+  config but no longer printed, and the page no longer asks for it.

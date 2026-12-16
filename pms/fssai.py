@@ -166,7 +166,8 @@ def dmy(d):
 
 
 def _signature(signed_by):
-    return f'Regards,\n{signed_by}\nAPIS India Limited' if signed_by else 'Regards,\nAPIS India Limited'
+    # The company signs it, not a person: the mail goes out on a schedule.
+    return 'Regards,\nAPIS India Limited'
 
 
 def build_mail(name, today, expired, expiring, signed_by):
@@ -182,7 +183,6 @@ def build_mail(name, today, expired, expiring, signed_by):
         f'Please note the FSSAI license status of the customers below as on {dmy(today)}:',
         text_block('\U0001F534 EXPIRED', expired),
         text_block(f'\U0001F7E0 EXPIRING IN {WARN_DAYS} DAYS', expiring),
-        'Kindly collect the renewed licenses and share them with us at the earliest.',
         _signature(signed_by),
     ])
 
@@ -212,9 +212,7 @@ def build_mail(name, today, expired, expiring, signed_by):
         f'<b>{dmy(today)}</b>:</p>'
         + html_table('\U0001F534 EXPIRED', '#b91c1c', expired)
         + html_table(f'\U0001F7E0 EXPIRING IN {WARN_DAYS} DAYS', '#c2410c', expiring)
-        + '<p style="margin-top:18px">Kindly collect the renewed licenses and share them '
-          'with us at the earliest.</p>'
-        f'<p>{sig}</p></div>'
+        + f'<p style="margin-top:18px">{sig}</p></div>'
     )
     subject = (f'FSSAI license status as on {dmy(today)} - '
                f'{len(expired)} expired, {len(expiring)} expiring in {WARN_DAYS} days')

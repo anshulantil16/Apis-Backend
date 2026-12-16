@@ -117,7 +117,8 @@ class FssaiReminders(TestCase):
         body = next(m.body for m in mail.outbox if m.to == ['neha@example.com'])
         self.assertTrue(body.startswith('Dear Neha,'))
         self.assertIn('as on 14-12-2026', body)
-        self.assertIn('Regards,\nAnshul\nAPIS India Limited', body)
+        self.assertTrue(body.endswith('Regards,\nAPIS India Limited'))   # no person's name
+        self.assertNotIn('Kindly collect', body)
         self.assertEqual(len(mail.outbox[0].alternatives), 1)   # html version too
 
     def test_bad_recipient_is_refused(self, _):
