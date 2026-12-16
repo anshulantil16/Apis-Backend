@@ -44,7 +44,7 @@ class Command(BaseCommand):
         if dry_run:
             self.stdout.write(f'Would mail {who}: {n_exp} expired, {n_soon} expiring.')
             return
-        lg = fssai.send('auto', cfg.recipients, sent_by='Daily job', today=today)
+        lg = fssai.send('auto', cfg.recipients, sent_by='Daily job', today=today, cc=cfg.cc)
         if lg.ok:
             self.stdout.write(self.style.SUCCESS(f'Mailed {who}: {n_exp} expired, {n_soon} expiring.'))
         else:

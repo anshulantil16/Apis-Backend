@@ -40,7 +40,7 @@ def _log(lg):
     return {'id': lg.id, 'kind': lg.kind, 'kindLabel': lg.get_kind_display(),
             'forDate': fssai.dmy(lg.for_date),
             'sentAt': timezone.localtime(lg.sent_at).strftime('%d-%m-%Y %H:%M'),
-            'sentBy': lg.sent_by, 'recipients': lg.recipients,
+            'sentBy': lg.sent_by, 'recipients': lg.recipients, 'cc': lg.cc,
             'expired': lg.expired_count, 'expiring': lg.expiring_count,
             'ok': lg.ok, 'error': lg.error}
 
@@ -59,8 +59,9 @@ def _state(user):
         'today': fssai.dmy(today),
         'warnDays': fssai.WARN_DAYS,
         'maxRecipients': fssai.MAX_RECIPIENTS,
+        'maxCc': fssai.MAX_CC,
         'config': {
-            'recipients': cfg.recipients, 'signedBy': cfg.signed_by,
+            'recipients': cfg.recipients, 'cc': cfg.cc, 'signedBy': cfg.signed_by,
             'autoEnabled': cfg.auto_enabled,
             'fileName': cfg.file_name, 'uploadedBy': cfg.uploaded_by,
             'uploadedAt': (timezone.localtime(cfg.uploaded_at).strftime('%d-%m-%Y %H:%M')
@@ -70,7 +71,8 @@ def _state(user):
         'expired': [_row(c) for c in expired],
         'expiring': [_row(c) for c in expiring],
         'preview': {'subject': subject, 'text': text, 'html': html, 'from': sender,
-                    'to': first.get('email', ''), 'toName': first.get('name', '')},
+                    'to': first.get('email', ''), 'toName': first.get('name', ''),
+                    'cc': cfg.cc},
         # No mail account on this machine: sends are written to files, not mailed.
         'devOnly': bool(getattr(settings, 'EMAIL_DEV_ONLY', False)),
         'lastAuto': next((_log(lg) for lg in FssaiMailLog.objects.filter(kind='auto')[:1]), None),
@@ -168,20 +170,39 @@ class FssaiSettingsView(SessionRequiredAPIView):
             recips.append({'name': name, 'email': email})
         if len(recips) > fssai.MAX_RECIPIENTS:
             return Response({'error': f'At most {fssai.MAX_RECIPIENTS} people.'}, status=400)
+        raw_cc = data.get('cc', [])
+        if not isinstance(raw_cc, list):
+            return Response({'error': 'cc must be a list.'}, status=400)
+        cc = []
+        for e in raw_cc:
+            email = str(e or '').strip().lower()[:254]
+            if not email:
+                continue
+            try:
+                validate_email(email)
+            except ValidationError:
+                return Response({'error': f'CC "{email}" is not a valid email address.'}, status=400)
+            if email not in seen and email not in cc:   # already a recipient: skip
+                cc.append(email)
+        if len(cc) > fssai.MAX_CC:
+            return Response({'error': f'At most {fssai.MAX_CC} people in CC.'}, status=400)
         auto = bool(data.get('autoEnabled'))
         if auto and not recips:
             return Response({'error': 'Add at least one person before turning the daily mail on.'},
                             status=400)
 
         cfg = FssaiReminderConfig.get()
-        before = {'recipients': [r['email'] for r in cfg.recipients], 'auto': cfg.auto_enabled}
+        before = {'recipients': [r['email'] for r in cfg.recipients], 'cc': cfg.cc,
+                  'auto': cfg.auto_enabled}
         cfg.recipients = recips
+        cfg.cc = cc
         cfg.signed_by = str(data.get('signedBy') or '').strip()[:120]
         cfg.auto_enabled = auto
         cfg.save()
         log_activity(user, 'edited', summary='FSSAI reminder settings changed',
                      detail={'before': before,
-                             'after': {'recipients': [r['email'] for r in recips], 'auto': auto}},
+                             'after': {'recipients': [r['email'] for r in recips], 'cc': cc,
+                                       'auto': auto}},
                      request=request, object_type='fssai_reminder_config', object_id=cfg.pk)
         return Response(_state(user))
 
@@ -213,9 +234,10 @@ class FssaiSendView(SessionRequiredAPIView):
         else:
             return Response({'error': "mode must be 'test' or 'now'."}, status=400)
 
-        lg = fssai.send(kind, recips, sent_by=user.name)
+        # A test goes to the caller alone - never to the CC list.
+        lg = fssai.send(kind, recips, sent_by=user.name, cc=cfg.cc if kind == 'manual' else None)
         log_activity(user, 'published', summary=f'FSSAI reminder mailed ({kind})',
-                     detail={'to': lg.recipients, 'ok': lg.ok},
+                     detail={'to': lg.recipients, 'cc': lg.cc, 'ok': lg.ok},
                      request=request, object_type='fssai_mail_log', object_id=lg.pk)
         if not lg.ok:
             return Response({'error': f'Some mails failed: {lg.error}', 'log': _log(lg)}, status=502)

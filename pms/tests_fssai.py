@@ -118,7 +118,7 @@ class FssaiReminders(TestCase):
         body = next(m.body for m in mail.outbox if m.to == ['neha@example.com'])
         self.assertTrue(body.startswith('Dear Neha,'))
         self.assertIn('as on 14-12-2026', body)
-        self.assertTrue(body.endswith('Regards,\nAPIS India Limited'))   # no person's name
+        self.assertTrue(body.endswith('Regards,\nAutomation Team\nAPIS India Limited'))
         self.assertNotIn('Kindly collect', body)
         self.assertEqual(len(mail.outbox[0].alternatives), 1)   # html version too
 
@@ -164,6 +164,28 @@ class FssaiReminders(TestCase):
         d = c.get('/api/pms/fssai/history/?limit=1').json()
         self.assertEqual(d['summary'], {'total': 1, 'sent': 1})
 
+    def test_cc_gets_one_copy_and_never_the_test(self, _):
+        c, u = client_for('FS10')
+        self.upload(c)
+        r = c.post('/api/pms/fssai/settings/', {
+            'recipients': [{'name': 'Ravi', 'email': 'ravi@example.com'},
+                           {'name': 'Neha', 'email': 'neha@example.com'}],
+            'cc': ['Boss@Example.com', 'ravi@example.com', ''],
+        }, content_type='application/json')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['config']['cc'], ['boss@example.com'])   # recipient dropped
+
+        c.post('/api/pms/fssai/send/', {'mode': 'test'}, content_type='application/json')
+        self.assertEqual([m.cc for m in mail.outbox], [[]])                 # test: no CC
+        mail.outbox.clear()
+
+        c.post('/api/pms/fssai/send/', {'mode': 'now'}, content_type='application/json')
+        self.assertEqual(sum(m.cc.count('boss@example.com') for m in mail.outbox), 1)
+        self.assertEqual(FssaiMailLog.objects.filter(kind='manual').get().cc, ['boss@example.com'])
+
+        r = c.post('/api/pms/fssai/settings/', {'recipients': [], 'cc': ['nope']},
+                   content_type='application/json')
+        self.assertEqual(r.status_code, 400)
 
 LOCMEM = 'django.core.mail.backends.locmem.EmailBackend'
 

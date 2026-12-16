@@ -880,6 +880,9 @@ class FssaiReminderConfig(models.Model):
     id = models.AutoField(primary_key=True)
     # [{"name": "...", "email": "..."}] - each gets their own "Dear <name>" mail.
     recipients   = models.JSONField(default=list, blank=True)
+    # ["a@x.com", ...] - copied once, on the first recipient's mail, so each
+    # CC'd person receives exactly one copy however many recipients there are.
+    cc           = models.JSONField(default=list, blank=True)
     signed_by    = models.CharField(max_length=120, blank=True)
     auto_enabled = models.BooleanField(default=False)
     file_name    = models.CharField(max_length=255, blank=True)
@@ -903,6 +906,7 @@ class FssaiMailLog(models.Model):
     sent_at        = models.DateTimeField(auto_now_add=True)
     sent_by        = models.CharField(max_length=200, blank=True)
     recipients     = models.JSONField(default=list, blank=True)
+    cc             = models.JSONField(default=list, blank=True)
     expired_count  = models.IntegerField(default=0)
     expiring_count = models.IntegerField(default=0)
     ok             = models.BooleanField(default=False)
