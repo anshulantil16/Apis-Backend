@@ -611,3 +611,62 @@ class HrmsBeatsTheGuessTests(TestCase):
         views._classify(row, {}, self.TODAY)
         self.assertIn('notYet', row['flags'])
         self.assertNotIn('absent', row['flags'])
+
+
+class MyPunchTests(TestCase):
+    """The intranet's punch-in popup: the caller's own punch, nobody else's,
+    and the API key never leaves the server."""
+
+    KEY = 'secret-test-key-123'
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        from accounts.models import PortalSession
+        self.me = PortalUser.objects.create(employee_code='HO0014', name='Me', email='me@apisindia.com')
+        self.auth = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(self.me)}'}
+
+    def _get(self, rows=None, status=200, raise_exc=None, **query):
+        from unittest import mock
+        resp = mock.Mock(status_code=status)
+        resp.json.return_value = rows if rows is not None else []
+        with override_settings(PUNCH_API_URL='https://punch.example/api', PUNCH_API_KEY=self.KEY), \
+                mock.patch('attendance.punch_today.requests.get',
+                           side_effect=raise_exc, return_value=resp) as get:
+            r = self.client.get('/api/attendance/my-punch/', query, **self.auth)
+        return r, get
+
+    def test_refuses_an_anonymous_caller(self):
+        self.assertEqual(self.client.get('/api/attendance/my-punch/').status_code, 401)
+
+    def test_my_punch_and_the_shift_end(self):
+        r, get = self._get([PUNCHED])
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual((body['inTime'], body['shiftEnd'], body['shiftMinutes']), ('09:34', '18:04', 510))
+        # The employee code sent upstream is the caller's, from the session.
+        self.assertEqual(get.call_args.kwargs['params']['Employeecode'], 'HO0014')
+        self.assertEqual(get.call_args.kwargs['headers']['authorization'], self.KEY)
+
+    def test_another_code_in_the_query_is_ignored(self):
+        _r, get = self._get([PUNCHED], code='HO0099', Employeecode='HO0099')
+        self.assertEqual(get.call_args.kwargs['params']['Employeecode'], 'HO0014')
+
+    def test_a_colleagues_row_is_never_returned(self):
+        other = {**PUNCHED, 'EmployeeCode': 'HO0099', 'InTime': '07:00'}
+        r, _get = self._get([other])
+        self.assertEqual(r.json()['inTime'], '')
+
+    def test_the_key_never_reaches_the_browser(self):
+        import requests
+        for kwargs in ({'rows': [PUNCHED]}, {'status': 500},
+                       {'raise_exc': requests.ConnectionError(f'https://punch.example?k={self.KEY}')}):
+            r, _get = self._get(**kwargs)
+            self.assertNotIn(self.KEY, r.content.decode(), kwargs)
+            self.assertNotIn('punch.example', r.content.decode(), kwargs)
+
+    def test_not_set_up(self):
+        with override_settings(PUNCH_API_URL='', PUNCH_API_KEY='', POCKET_HRMS_TOKEN=''):
+            r = self.client.get('/api/attendance/my-punch/', **self.auth)
+        self.assertEqual((r.status_code, r.json()['configured'], r.json()['inTime']), (200, False, ''))
+
