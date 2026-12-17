@@ -27,6 +27,7 @@ from django.utils import timezone
 
 WARN_DAYS = 2
 MAX_RECIPIENTS = 5
+MAX_CC = 10
 MAX_ROWS = 20000
 
 _HEADERS = {
@@ -166,8 +167,8 @@ def dmy(d):
 
 
 def _signature(signed_by):
-    # The company signs it, not a person: the mail goes out on a schedule.
-    return 'Regards,\nAPIS India Limited'
+    # A team signs it, not a person: the mail goes out on a schedule.
+    return 'Regards,\nAutomation Team\nAPIS India Limited'
 
 
 def build_mail(name, today, expired, expiring, signed_by):
@@ -253,10 +254,11 @@ def _connection():
     )
 
 
-def send(kind, recipients, sent_by='', today=None):
+def send(kind, recipients, sent_by='', today=None, cc=None):
     """Mail each recipient and write one FssaiMailLog. Returns the log row.
 
-    recipients: [{"name", "email"}]. Never raises - a failed send is recorded
+    recipients: [{"name", "email"}]. cc: [email] - put on the FIRST recipient's
+    mail only, so a CC'd person gets one copy, not one per recipient. Never raises - a failed send is recorded
     on the log with its error, so the page and the daily job can report it.
     """
     from django.core.mail import EmailMultiAlternatives
@@ -267,16 +269,17 @@ def send(kind, recipients, sent_by='', today=None):
     expired, expiring = due(today)
     expired, expiring = list(expired), list(expiring)
     log = FssaiMailLog(kind=kind, for_date=today, sent_by=sent_by[:200],
-                       recipients=[r['email'] for r in recipients],
+                       recipients=[r['email'] for r in recipients], cc=list(cc or []),
                        expired_count=len(expired), expiring_count=len(expiring))
     errors = []
     try:
         conn = _connection()
         sender = settings.FSSAI_EMAIL_HOST_USER or settings.DEFAULT_FROM_EMAIL
-        for r in recipients:
+        for i, r in enumerate(recipients):
             subject, text, html = build_mail(r.get('name', ''), today, expired, expiring,
                                              cfg.signed_by)
-            msg = EmailMultiAlternatives(subject, text, sender, [r['email']], connection=conn)
+            msg = EmailMultiAlternatives(subject, text, sender, [r['email']], connection=conn,
+                                         cc=list(cc or []) if i == 0 else None)
             msg.attach_alternative(html, 'text/html')
             try:
                 msg.send(fail_silently=False)

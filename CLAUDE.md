@@ -1087,6 +1087,9 @@ whose end date cannot be read is reported back, never guessed.
   should be choosable without moving the offer letters with it. The password
   is the account's **Google App Password**, not its sign-in password, and it
   lives in `.env` on each server only.
-- The mail is signed by the company only ("Regards, APIS India Limited") — no
+- The mail is signed "Regards, Automation Team, APIS India Limited" — no
   person's name, since it goes out on a schedule. `signed_by` is kept on the
   config but no longer printed, and the page no longer asks for it.
+- `cc` (up to `MAX_CC`, 10) is put on the **first** recipient's mail only, so a
+  CC'd person gets one copy rather than one per recipient. A test send never
+  carries it, and an address already in the recipients is dropped from it.
