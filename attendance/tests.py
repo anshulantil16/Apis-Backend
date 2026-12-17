@@ -623,7 +623,11 @@ class MyPunchTests(TestCase):
         from django.core.cache import cache
         cache.clear()
         from accounts.models import PortalSession
-        self.me = PortalUser.objects.create(employee_code='HO0014', name='Me', email='me@apisindia.com')
+        # In a department the pilot serves - otherwise the endpoint refuses,
+        # which is what WhoSeesThePunchPopup below is about.
+        self.me = PortalUser.objects.create(employee_code='HO0014', name='Me',
+                                            email='me@apisindia.com',
+                                            department='Information Technology')
         self.auth = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(self.me)}'}
 
     def _get(self, rows=None, status=200, raise_exc=None, **query):
@@ -670,3 +674,60 @@ class MyPunchTests(TestCase):
             r = self.client.get('/api/attendance/my-punch/', **self.auth)
         self.assertEqual((r.status_code, r.json()['configured'], r.json()['inTime']), (200, False, ''))
 
+
+
+class WhoSeesThePunchPopup(TestCase):
+    """While it is being piloted the punch popup is for Information Technology
+    and People & Culture only. The rule is the server's, not the browser's: a
+    department that is not in the pilot is refused outright, so nothing can be
+    unlocked by editing the page."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.n = 0
+
+    def _ask(self, department):
+        """Ask as a new employee of `department`. The upstream call is mocked
+        so an allowed caller gets a real 200 and not a 502 for the network."""
+        from unittest import mock
+        from accounts.models import PortalSession
+        self.n += 1
+        u = PortalUser.objects.create(employee_code=f'HO90{self.n:02d}', name='Someone',
+                                      email=f'someone{self.n}@apisindia.com',
+                                      department=department)
+        auth = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(u)}'}
+        resp = mock.Mock(status_code=200)
+        resp.json.return_value = []
+        with override_settings(PUNCH_API_URL='https://punch.example/api', PUNCH_API_KEY='k'), \
+                mock.patch('attendance.punch_today.requests.get', return_value=resp):
+            return self.client.get('/api/attendance/my-punch/', **auth)
+
+    def test_the_two_pilot_departments_are_served(self):
+        for dept in ('Information Technology', 'People & Culture'):
+            self.assertEqual(self._ask(dept).status_code, 200, dept)
+
+    def test_everyone_else_is_refused(self):
+        for dept in ('Sales', 'Manufacturing', 'Finance & Accounts', 'Admin & Facilities', ''):
+            r = self._ask(dept)
+            self.assertEqual(r.status_code, 403, dept)
+            self.assertIs(r.json()['allowed'], False, dept)
+
+    def test_the_spelling_hrms_uses_does_not_have_to_match_the_official_one(self):
+        """HRMS holds whatever its admin typed, not the canonical list."""
+        for dept in ('IT', 'i.t.', 'Information Technology (IT)', 'information technology',
+                     'HR', 'Human Resources', 'people and culture', 'P&C'):
+            self.assertEqual(self._ask(dept).status_code, 200, dept)
+
+    def test_a_refusal_says_nothing_about_the_attendance_system(self):
+        """A refused caller must not learn whether the API is even set up."""
+        r = self._ask('Sales')
+        self.assertEqual(r.json()['inTime'], '')
+        self.assertNotIn('punch.example', r.content.decode())
+
+    def test_a_department_the_pilot_does_not_cover_is_not_matched_loosely(self):
+        """"Admin" is not "People & Culture", and "Business Excellence" is
+        not "IT" -- a substring match would have let both in."""
+        for dept in ('Admin', 'Admin & Facilities', 'Business Excellence',
+                     'IT Hardware Sales', 'Information'):
+            self.assertEqual(self._ask(dept).status_code, 403, dept)

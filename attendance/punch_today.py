@@ -18,8 +18,16 @@ request is today's date for one employee code, and the row's `InTime` /
 The shift is 8 h 30 min from the punch-in; the browser counts down to that
 and raises the "shift complete" popup itself, so this is fetched once when
 the intranet opens, not polled.
+
+Who sees it
+-----------
+While this is being piloted it answers only Information Technology and
+People & Culture -- see PUNCH_DEPARTMENTS. The rule lives HERE and nowhere
+else: the browser is told "not for you" by a 403 and renders nothing, so
+there is one list to widen when the pilot ends, not two that can disagree.
 """
 import logging
+import re
 import time
 from datetime import datetime, timedelta
 
@@ -40,6 +48,37 @@ TIMEOUT = 20
 # Today's punch changes only when the employee swipes, so a short cache
 # means opening the intranet five times costs one request, not five.
 CACHE_TTL = 3 * 60
+
+
+def _dept_key(value):
+    """A department name reduced to something comparable.
+
+    HRMS holds whatever its own admin typed into the Department column -- the
+    canonical list in pms/welcome_aboard.py is what People & Culture maintain
+    for forms, not what the feed sends. "IT", "I.T.", "Information Technology
+    (IT)" and "People & Culture" all have to land on the same key, so
+    punctuation goes and `&` becomes "and".
+    """
+    s = str(value or '').lower().replace('&', ' and ')
+    return ' '.join(re.sub(r'[^a-z0-9]+', ' ', s).split())
+
+
+# The pilot's two departments, with the spellings HRMS might be using for
+# each. Anything not in here gets a 403 and sees nothing at all.
+PUNCH_DEPARTMENTS = {
+    # Information Technology
+    'information technology', 'information technology it', 'it', 'it department',
+    'i t', 'information systems',   # 'i t' is how "I.T." comes out of _dept_key
+    # People & Culture (still "HR" in some systems -- the department was renamed,
+    # the HRMS column was not necessarily updated with it).
+    'people and culture', 'p and c', 'people and culture department',
+    'hr', 'human resource', 'human resources', 'hr department',
+}
+
+
+def may_see_punch(user):
+    """Is this employee in one of the pilot's departments?"""
+    return _dept_key(getattr(user, 'department', '')) in PUNCH_DEPARTMENTS
 
 
 class PunchError(RuntimeError):
@@ -136,7 +175,13 @@ class MyPunchView(SessionRequiredAPIView):
         code = (user.employee_code or '').strip()
         base = {'shiftMinutes': SHIFT_MINUTES, 'configured': is_configured(),
                 'date': timezone.localdate().isoformat(), 'inTime': '', 'outTime': '',
-                'shiftEnd': ''}
+                'shiftEnd': '', 'allowed': True}
+        # Outside the pilot's departments there is nothing to show and nothing
+        # to explain: the popup and the profile panel both render nothing on
+        # a 403, so this is what keeps the feature invisible to everyone else.
+        if not may_see_punch(user):
+            return Response({**base, 'allowed': False,
+                             'message': 'Not available for your department yet.'}, status=403)
         if not code:
             return Response({**base, 'message': 'Your account has no employee code.'})
         if not base['configured']:

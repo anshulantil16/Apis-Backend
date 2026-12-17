@@ -1093,3 +1093,31 @@ whose end date cannot be read is reported back, never guessed.
 - `cc` (up to `MAX_CC`, 10) is put on the **first** recipient's mail only, so a
   CC'd person gets one copy rather than one per recipient. A test send never
   carries it, and an address already in the recipients is dropped from it.
+
+## The punch popup (`attendance/punch_today.py`) is a pilot, gated by department
+
+`GET /api/attendance/my-punch/` answers the caller's **own** punch for today
+and when their 8 h 30 min ends. The employee code comes from the session, never
+from the request, and the upstream API key never reaches the browser or a log.
+
+**While it is being piloted it serves Information Technology and People &
+Culture only.** The list is `PUNCH_DEPARTMENTS` in that module and it is the
+**only** copy — anyone else gets `403 {"allowed": false}` and the two frontend
+pieces render nothing at all for that. Do not add a second list in TypeScript:
+the browser cannot be the authority on who a feature is for, and two lists are
+how one of them goes stale.
+
+Matching is deliberately tolerant. `PortalUser.department` holds whatever HRMS's
+own Department column says, which is **not** the canonical list in
+`pms/welcome_aboard.py` that People & Culture maintain for forms. `_dept_key()`
+lowercases, turns `&` into "and" and drops punctuation, so `IT`, `I.T.`,
+`Information Technology (IT)`, `HR`, `Human Resources` and `P&C` all land on a
+key in the set. It is an **exact match on that key, never a substring** — a
+substring rule let "Admin & Facilities" in as "Admin" and "IT Hardware Sales"
+in as "IT". Widening the pilot means adding keys here and nothing else.
+
+`HR` / `Human Resources` are in the set because the department was renamed to
+People & Culture and the HRMS column was not necessarily renamed with it.
+
+A refused caller learns nothing about the attendance system — not even whether
+it is configured.
