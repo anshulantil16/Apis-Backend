@@ -1121,3 +1121,9 @@ People & Culture and the HRMS column was not necessarily renamed with it.
 
 A refused caller learns nothing about the attendance system — not even whether
 it is configured.
+
+**The shift starts at 09:30, not at the punch-in.** `SHIFT_START`: a punch-in
+before 09:30 does not start the 8 h 30 min early — it still runs 09:30–18:00 —
+and the minutes before 09:30 are extra time, returned as `earlyMinutes` beside
+`shiftStart` / `shiftEnd`. A later punch-in starts the shift at the punch-in.
+The frontend's `shiftWindow()` applies the same rule; keep the two in step.
