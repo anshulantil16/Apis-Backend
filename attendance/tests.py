@@ -652,6 +652,16 @@ class MyPunchTests(TestCase):
         self.assertEqual(get.call_args.kwargs['params']['Employeecode'], 'HO0014')
         self.assertEqual(get.call_args.kwargs['headers']['authorization'], self.KEY)
 
+    def test_an_early_punch_still_starts_the_shift_at_half_past_nine(self):
+        r, _get = self._get([{**PUNCHED, 'InTime': '09:00'}])
+        body = r.json()
+        self.assertEqual((body['shiftStart'], body['shiftEnd'], body['earlyMinutes']), ('09:30', '18:00', 30))
+
+    def test_a_late_punch_starts_the_shift_when_it_happens(self):
+        r, _get = self._get([PUNCHED])
+        body = r.json()
+        self.assertEqual((body['shiftStart'], body['shiftEnd'], body['earlyMinutes']), ('09:34', '18:04', 0))
+
     def test_another_code_in_the_query_is_ignored(self):
         _r, get = self._get([PUNCHED], code='HO0099', Employeecode='HO0099')
         self.assertEqual(get.call_args.kwargs['params']['Employeecode'], 'HO0014')

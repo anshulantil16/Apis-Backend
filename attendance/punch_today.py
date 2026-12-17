@@ -15,7 +15,10 @@ already uses (POCKET_HRMS_BASE_URL + POCKET_HRMS_TOKEN). Either way the
 request is today's date for one employee code, and the row's `InTime` /
 `OutTime` are read the same way as in hrms_attendance.py.
 
-The shift is 8 h 30 min from the punch-in; the browser counts down to that
+The shift is 8 h 30 min and starts at 09:30 (SHIFT_START): punching in
+earlier does not start it earlier, and the minutes before 09:30 are extra
+time (`earlyMinutes`). Punching in later starts it at the punch-in. The
+browser counts down to `shiftEnd`
 and raises the "shift complete" popup itself, so this is fetched once when
 the intranet opens, not polled.
 
@@ -44,6 +47,8 @@ from . import hrms_attendance as hrms
 log = logging.getLogger(__name__)
 
 SHIFT_MINUTES = 8 * 60 + 30
+# The shift never starts before 09:30; time before it counts as extra.
+SHIFT_START = 9 * 60 + 30
 TIMEOUT = 20
 # Today's punch changes only when the employee swipes, so a short cache
 # means opening the intranet five times costs one request, not five.
@@ -175,7 +180,7 @@ class MyPunchView(SessionRequiredAPIView):
         code = (user.employee_code or '').strip()
         base = {'shiftMinutes': SHIFT_MINUTES, 'configured': is_configured(),
                 'date': timezone.localdate().isoformat(), 'inTime': '', 'outTime': '',
-                'shiftEnd': '', 'allowed': True}
+                'shiftStart': '', 'shiftEnd': '', 'earlyMinutes': 0, 'allowed': True}
         # Outside the pilot's departments there is nothing to show and nothing
         # to explain: the popup and the profile panel both render nothing on
         # a 403, so this is what keeps the feature invisible to everyone else.
@@ -193,6 +198,9 @@ class MyPunchView(SessionRequiredAPIView):
         out = {**base, **punch}
         mins = hrms.minutes(punch['inTime'])
         if mins is not None:
-            start = datetime.combine(timezone.localdate(), datetime.min.time()) + timedelta(minutes=mins)
+            begins = max(mins, SHIFT_START)
+            start = datetime.combine(timezone.localdate(), datetime.min.time()) + timedelta(minutes=begins)
+            out['shiftStart'] = start.strftime('%H:%M')
             out['shiftEnd'] = (start + timedelta(minutes=SHIFT_MINUTES)).strftime('%H:%M')
+            out['earlyMinutes'] = SHIFT_START - mins if mins < SHIFT_START else 0
         return Response(out)
