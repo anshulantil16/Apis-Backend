@@ -1127,3 +1127,25 @@ before 09:30 does not start the 8 h 30 min early — it still runs 09:30–18:00
 and the minutes before 09:30 are extra time, returned as `earlyMinutes` beside
 `shiftStart` / `shiftEnd`. A later punch-in starts the shift at the punch-in.
 The frontend's `shiftWindow()` applies the same rule; keep the two in step.
+
+## PO receipt reminders (`pms/po_reminder.py`) — FSSAI's twin, also needs cron
+
+Letters Generator › PO Receipt Reminder. Same shape as the FSSAI reminder above
+(upload replaces `PoReceiptLine` whole, ≤5 recipients each with their own mail,
+CC on the first mail only and never on a test, `AppKey.OFFER_LETTERS` gate,
+`ActivityLog` on settings and sends, same sender account via `fssai._connection`).
+
+- Reads only Vendor Name, Purchase Status, No., Description, Order Date and
+  Expected Receipt Date from the ERP purchase-line export. Header match is
+  exact, so "Buy-from Vendor No." / "Document No." are never read as "No.".
+- The mail is **two tables in the body, no attachment**: DUE IN NEXT
+  `DUE_DAYS` (7) DAYS first — expected today..today+7, its last column is the
+  expected date under the name "Due in next 7 days" — then OVERDUE, expected
+  1..`MAX_OVERDUE_DAYS` (**30**) days ago with a Days Overdue column. Anything
+  more overdue than that is left out of the mail entirely, by request.
+- `po/download/` returns the same two lists as an .xlsx for the page's
+  "Download Excel" button only; it is never mailed.
+- **Daily send: `manage.py send_po_reminders` from cron**, e.g.
+  `30 9 * * *  cd /var/www/html/apis-qa/backend && ./venv/bin/python manage.py send_po_reminders`.
+  Same rules as FSSAI's: only when switched on, once a day (`--force`),
+  silent when nothing is due. Migration `pms/0026_po_reminders`.

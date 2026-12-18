@@ -13,6 +13,7 @@ from .views import (
     WelcomeAboardPDFView, WelcomeAboardHistoryView, WelcomeAboardRecipientsView,
     WelcomeAboardFromCtcView, WelcomeAboardOptionsView,
     FssaiStateView, FssaiUploadView, FssaiSettingsView, FssaiSendView, FssaiHistoryView,
+    PoStateView, PoUploadView, PoSettingsView, PoSendView, PoHistoryView, PoDownloadView,
 )
 
 urlpatterns = [
@@ -67,4 +68,11 @@ urlpatterns = [
     path('fssai/settings/',  FssaiSettingsView.as_view()),
     path('fssai/send/',      FssaiSendView.as_view()),
     path('fssai/history/',   FssaiHistoryView.as_view()),
+    # PO receipt reminders (Letters Generator component #6)
+    path('po/',              PoStateView.as_view()),
+    path('po/upload/',       PoUploadView.as_view()),
+    path('po/settings/',     PoSettingsView.as_view()),
+    path('po/send/',         PoSendView.as_view()),
+    path('po/history/',      PoHistoryView.as_view()),
+    path('po/download/',     PoDownloadView.as_view()),
 ]

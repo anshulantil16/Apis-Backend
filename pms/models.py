@@ -914,3 +914,59 @@ class FssaiMailLog(models.Model):
 
     class Meta:
         ordering = ['-sent_at']
+
+
+class PoReceiptLine(models.Model):
+    """One purchase line of the most recent PO upload (pms/po_reminder.py).
+    An upload replaces the whole table: the sheet is the current list."""
+    id = models.AutoField(primary_key=True)
+    vendor_name   = models.CharField(max_length=255)
+    status        = models.CharField(max_length=60, blank=True)
+    item_no       = models.CharField(max_length=50, blank=True)
+    description   = models.CharField(max_length=255, blank=True)
+    order_date    = models.DateField(null=True, blank=True)
+    expected_date = models.DateField(db_index=True)
+
+    class Meta:
+        ordering = ['expected_date', 'vendor_name', 'item_no']
+
+    def __str__(self):
+        return f'{self.vendor_name} {self.item_no} (expected {self.expected_date})'
+
+
+class PoReminderConfig(models.Model):
+    """Single row (pk=1): who is mailed, CC, whether the daily run is on, and
+    what the current PO list came from."""
+    id = models.AutoField(primary_key=True)
+    recipients   = models.JSONField(default=list, blank=True)   # [{"name", "email"}]
+    cc           = models.JSONField(default=list, blank=True)   # on the first mail only
+    auto_enabled = models.BooleanField(default=False)
+    file_name    = models.CharField(max_length=255, blank=True)
+    uploaded_by  = models.CharField(max_length=200, blank=True)
+    uploaded_at  = models.DateTimeField(null=True, blank=True)
+    row_count    = models.IntegerField(default=0)
+    updated_at   = models.DateTimeField(auto_now=True)
+
+    @classmethod
+    def get(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+
+class PoMailLog(models.Model):
+    """One PO reminder send - by the daily job, by a person, or a test."""
+    KINDS = [('auto', 'Daily job'), ('manual', 'Sent now'), ('test', 'Test to self')]
+    id = models.AutoField(primary_key=True)
+    kind          = models.CharField(max_length=10, choices=KINDS)
+    for_date      = models.DateField(db_index=True)
+    sent_at       = models.DateTimeField(auto_now_add=True)
+    sent_by       = models.CharField(max_length=200, blank=True)
+    recipients    = models.JSONField(default=list, blank=True)
+    cc            = models.JSONField(default=list, blank=True)
+    overdue_count = models.IntegerField(default=0)
+    due_count     = models.IntegerField(default=0)
+    ok            = models.BooleanField(default=False)
+    error         = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ['-sent_at']
