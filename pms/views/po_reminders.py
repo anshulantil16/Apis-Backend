@@ -101,7 +101,7 @@ class PoUploadView(SessionRequiredAPIView):
         if f.size > MAX_UPLOAD_BYTES:
             return Response({'error': 'That file is over 15 MB.'}, status=400)
         try:
-            rows, problems, blank = po.read_sheet(f)
+            rows, problems, blank, hidden = po.read_sheet(f)
         except ValueError as e:
             return Response({'error': str(e)}, status=400)
         if not rows:
@@ -118,11 +118,12 @@ class PoUploadView(SessionRequiredAPIView):
             cfg.save()
         log_activity(user, 'created', summary=f'PO receipt list uploaded ({len(rows)} lines)',
                      detail={'file': f.name, 'rows': len(rows), 'skipped': len(problems),
-                             'no_expected_date': blank},
+                             'no_expected_date': blank, 'hidden_skipped': hidden},
                      request=request, object_type='po_receipt_lines')
         out = _state(user)
         out['uploaded'] = {'rows': len(rows), 'skipped': len(problems),
-                           'problems': problems[:50], 'blank': blank}
+                           'problems': problems[:50], 'blank': blank,
+                           'hidden': hidden}
         return Response(out)
 
 

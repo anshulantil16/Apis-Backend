@@ -78,20 +78,35 @@ def _text(v, n):
 
 
 def read_sheet(fileobj):
-    """(rows, problems, blank) from an uploaded .xlsx.
+    """(rows, problems, blank, hidden) from an uploaded .xlsx.
 
     rows are dicts keyed like _HEADERS. problems name sheet rows whose
     expected receipt date is there but is not a date. blank counts lines with
-    no expected receipt date. Raises ValueError when the file as a whole
-    cannot be used.
+    no expected receipt date. hidden counts lines skipped because they are
+    hidden in the sheet (filtered out or hidden by hand). Raises ValueError
+    when the file as a whole cannot be used.
+
+    Hidden rows are skipped because people filter the ERP export in Excel
+    and upload it expecting only what they can see. A filter hides rows, it
+    does not delete them, so reading every row put vendors on the page that
+    the uploader had filtered away. Not read_only: a read-only sheet does not
+    say which rows are hidden.
     """
     import openpyxl
     try:
-        wb = openpyxl.load_workbook(fileobj, read_only=True, data_only=True)
+        wb = openpyxl.load_workbook(fileobj, data_only=True)
     except Exception:
         raise ValueError('That file could not be opened as an Excel workbook (.xlsx).')
     try:
-        it = wb.worksheets[0].iter_rows(values_only=True)
+        ws = wb.worksheets[0]
+        dims = ws.row_dimensions
+
+        def is_hidden(i):
+            # row_dimensions is a defaultdict: .get() avoids adding a row per lookup.
+            d = dims.get(i)
+            return bool(d is not None and d.hidden)
+
+        it = ws.iter_rows(values_only=True)
         cols, header_row = None, 0
         for i, row in enumerate(it, start=1):
             seen = {}
@@ -109,8 +124,13 @@ def read_sheet(fileobj):
             raise ValueError('Could not find the header row. The sheet needs at least '
                              '"Vendor Name" and "Expected Receipt Date".')
 
-        rows, problems, blank = [], [], 0
+        rows, problems, blank, hidden = [], [], 0, 0
         for i, row in enumerate(it, start=header_row + 1):
+            if is_hidden(i):
+                if any(v not in (None, '') for v in row):
+                    hidden += 1
+                continue
+
             def cell(key):
                 j = cols.get(key)
                 return row[j] if j is not None and j < len(row) else None
@@ -137,7 +157,7 @@ def read_sheet(fileobj):
             })
             if len(rows) > MAX_ROWS:
                 raise ValueError(f'More than {MAX_ROWS:,} lines - is this the right file?')
-        return rows, problems, blank
+        return rows, problems, blank, hidden
     finally:
         wb.close()
 
