@@ -634,7 +634,8 @@ class MyPunchTests(TestCase):
         from unittest import mock
         resp = mock.Mock(status_code=status)
         resp.json.return_value = rows if rows is not None else []
-        with override_settings(PUNCH_API_URL='https://punch.example/api', PUNCH_API_KEY=self.KEY), \
+        with override_settings(PUNCH_API_URL='https://punch.example/api', PUNCH_API_KEY=self.KEY,
+                               PUNCH_POPUP_ENABLED=True), \
                 mock.patch('attendance.punch_today.requests.get',
                            side_effect=raise_exc, return_value=resp) as get:
             r = self.client.get('/api/attendance/my-punch/', query, **self.auth)
@@ -680,7 +681,8 @@ class MyPunchTests(TestCase):
             self.assertNotIn('punch.example', r.content.decode(), kwargs)
 
     def test_not_set_up(self):
-        with override_settings(PUNCH_API_URL='', PUNCH_API_KEY='', POCKET_HRMS_TOKEN=''):
+        with override_settings(PUNCH_API_URL='', PUNCH_API_KEY='', POCKET_HRMS_TOKEN='',
+                               PUNCH_POPUP_ENABLED=True):
             r = self.client.get('/api/attendance/my-punch/', **self.auth)
         self.assertEqual((r.status_code, r.json()['configured'], r.json()['inTime']), (200, False, ''))
 
@@ -697,7 +699,7 @@ class WhoSeesThePunchPopup(TestCase):
         cache.clear()
         self.n = 0
 
-    def _ask(self, department):
+    def _ask(self, department, enabled=True):
         """Ask as a new employee of `department`. The upstream call is mocked
         so an allowed caller gets a real 200 and not a 502 for the network."""
         from unittest import mock
@@ -709,7 +711,8 @@ class WhoSeesThePunchPopup(TestCase):
         auth = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(u)}'}
         resp = mock.Mock(status_code=200)
         resp.json.return_value = []
-        with override_settings(PUNCH_API_URL='https://punch.example/api', PUNCH_API_KEY='k'), \
+        with override_settings(PUNCH_API_URL='https://punch.example/api', PUNCH_API_KEY='k',
+                               PUNCH_POPUP_ENABLED=enabled), \
                 mock.patch('attendance.punch_today.requests.get', return_value=resp):
             return self.client.get('/api/attendance/my-punch/', **auth)
 
@@ -741,3 +744,11 @@ class WhoSeesThePunchPopup(TestCase):
         for dept in ('Admin', 'Admin & Facilities', 'Business Excellence',
                      'IT Hardware Sales', 'Information'):
             self.assertEqual(self._ask(dept).status_code, 403, dept)
+
+    def test_the_pilot_is_off_unless_the_server_asks_for_it(self):
+        """The live portal sets nothing, so the whole feature is dark there --
+        including for the two departments the pilot is for."""
+        for dept in ('Information Technology', 'People & Culture', 'Sales'):
+            r = self._ask(dept, enabled=False)
+            self.assertEqual(r.status_code, 403, dept)
+            self.assertIs(r.json()['allowed'], False, dept)

@@ -1100,8 +1100,15 @@ whose end date cannot be read is reported back, never guessed.
 and when their 8 h 30 min ends. The employee code comes from the session, never
 from the request, and the upstream API key never reaches the browser or a log.
 
-**While it is being piloted it serves Information Technology and People &
-Culture only.** The list is `PUNCH_DEPARTMENTS` in that module and it is the
+**It is off unless the server asks for it.** `PUNCH_POPUP_ENABLED` defaults to
+off, so a server that says nothing serves nobody — deliberately that way round,
+because the server that says nothing is the live portal and this decides
+whether a popup lands in front of everyone who signs in. QA carries
+`PUNCH_POPUP_ENABLED=1`; the portal carries nothing until the pilot is signed
+off. The code therefore ships to both and runs on one.
+
+**Where it is on, it serves Information Technology and People & Culture
+only.** The list is `PUNCH_DEPARTMENTS` in that module and it is the
 **only** copy — anyone else gets `403 {"allowed": false}` and the two frontend
 pieces render nothing at all for that. Do not add a second list in TypeScript:
 the browser cannot be the authority on who a feature is for, and two lists are

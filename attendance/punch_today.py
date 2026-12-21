@@ -24,10 +24,14 @@ the intranet opens, not polled.
 
 Who sees it
 -----------
-While this is being piloted it answers only Information Technology and
-People & Culture -- see PUNCH_DEPARTMENTS. The rule lives HERE and nowhere
-else: the browser is told "not for you" by a 403 and renders nothing, so
-there is one list to widen when the pilot ends, not two that can disagree.
+Two gates, both here, both answered with a 403 the browser renders nothing
+for -- so there is one place to widen when the pilot ends, not two that can
+disagree:
+
+1. settings.PUNCH_POPUP_ENABLED -- off unless the server sets it. QA has it
+   on; the live portal does not, so the whole feature is dark there while it
+   is being tested, even though the code ships.
+2. PUNCH_DEPARTMENTS -- Information Technology and People & Culture only.
 """
 import logging
 import re
@@ -82,7 +86,9 @@ PUNCH_DEPARTMENTS = {
 
 
 def may_see_punch(user):
-    """Is this employee in one of the pilot's departments?"""
+    """Is the pilot running on this server, and is this employee in it?"""
+    if not getattr(settings, 'PUNCH_POPUP_ENABLED', False):
+        return False
     return _dept_key(getattr(user, 'department', '')) in PUNCH_DEPARTMENTS
 
 
