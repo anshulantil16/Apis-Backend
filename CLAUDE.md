@@ -1145,6 +1145,12 @@ CC on the first mail only and never on a test, `AppKey.OFFER_LETTERS` gate,
 - Reads only Vendor Name, Purchase Status, No., Description, Order Date and
   Expected Receipt Date from the ERP purchase-line export. Header match is
   exact, so "Buy-from Vendor No." / "Document No." are never read as "No.".
+- **Rows hidden in the sheet (an Excel filter, or hidden by hand) are skipped**
+  and counted as `uploaded.hidden`. People filter the export and upload it
+  expecting only what they see; a filter hides rows without deleting them, so
+  reading every row put filtered-away vendors on the page. This is why
+  `read_sheet` does not open the workbook `read_only` — a read-only sheet
+  cannot say which rows are hidden.
 - The mail is **two tables in the body, no attachment**: DUE IN NEXT
   `DUE_DAYS` (7) DAYS first — expected today..today+7, its last column is the
   expected date under the name "Due in next 7 days" — then OVERDUE, expected

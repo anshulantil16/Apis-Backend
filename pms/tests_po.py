@@ -191,6 +191,27 @@ class PoReminders(TestCase):
         self.assertEqual(list(PoReceiptLine.objects.values_list('vendor_name', flat=True)),
                          ['Only One'])
 
+    def test_rows_hidden_by_an_excel_filter_are_left_out(self, _):
+        # A filter hides rows, it does not delete them: the upload must match what the
+        # person saw in Excel, not every row the file holds.
+        c, _u = client_for('HO0001')
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(HEADERS)
+        ws.append(line('Kept', 'K1', 'Seen', '20-12-26'))
+        ws.append(line('Filtered Away', 'F1', 'Hidden', '20-12-26'))
+        ws.append(line('Also Kept', 'K2', 'Seen', '19-12-26'))
+        ws.row_dimensions[3].hidden = True
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        buf.name = 'po.xlsx'
+        r = c.post('/api/pms/po/upload/', {'file': buf})
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['uploaded']['hidden'], 1)
+        self.assertEqual(sorted(PoReceiptLine.objects.values_list('vendor_name', flat=True)),
+                         ['Also Kept', 'Kept'])
+
     def test_missing_headers_are_refused(self, _):
         c, _u = client_for('HO0001')
         r = c.post('/api/pms/po/upload/', {'file': xlsx([['a', 'b']], headers=['Vendor', 'Date'])})
