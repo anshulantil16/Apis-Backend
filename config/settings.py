@@ -321,6 +321,18 @@ INSURANCE_SSO_ALWAYS_SEND_CODE = os.getenv('INSURANCE_SSO_ALWAYS_SEND_CODE', '1'
 POCKET_HRMS_BASE_URL = os.getenv('POCKET_HRMS_BASE_URL', 'https://api.pockethrms.com')
 POCKET_HRMS_TOKEN = os.getenv('POCKET_HRMS_TOKEN', '')
 
+# Real-time punch API for the intranet's "you punched in at ..." popup
+# (attendance/punch_today.py). Server-side only: never sent to the browser.
+# Unset, the popup falls back to the Pocket HRMS settings above.
+PUNCH_API_URL = os.getenv('API_URL', '')
+PUNCH_API_KEY = os.getenv('API_KEY', '')
+# The punch popup is still being piloted, so it is OFF unless a server asks
+# for it. Default-off rather than default-on deliberately: a server that says
+# nothing is the live portal, and this decides whether a popup appears in
+# front of everybody who signs in. QA carries PUNCH_POPUP_ENABLED=1 in its
+# .env; the portal carries nothing until the pilot is signed off.
+PUNCH_POPUP_ENABLED = os.getenv('PUNCH_POPUP_ENABLED', '') == '1'
+
 # The EmployeeFields header is not a shared vocabulary — it's whatever column
 # names APIS's own Pocket HRMS admin configured under Cloud Portal > Settings
 # > Configurations > Fields. The list in accounts/services/hrms.py is no longer

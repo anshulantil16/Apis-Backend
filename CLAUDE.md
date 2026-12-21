@@ -1093,3 +1093,66 @@ whose end date cannot be read is reported back, never guessed.
 - `cc` (up to `MAX_CC`, 10) is put on the **first** recipient's mail only, so a
   CC'd person gets one copy rather than one per recipient. A test send never
   carries it, and an address already in the recipients is dropped from it.
+
+## The punch popup (`attendance/punch_today.py`) is a pilot, gated by department
+
+`GET /api/attendance/my-punch/` answers the caller's **own** punch for today
+and when their 8 h 30 min ends. The employee code comes from the session, never
+from the request, and the upstream API key never reaches the browser or a log.
+
+**It is off unless the server asks for it.** `PUNCH_POPUP_ENABLED` defaults to
+off, so a server that says nothing serves nobody — deliberately that way round,
+because the server that says nothing is the live portal and this decides
+whether a popup lands in front of everyone who signs in. QA carries
+`PUNCH_POPUP_ENABLED=1`; the portal carries nothing until the pilot is signed
+off. The code therefore ships to both and runs on one.
+
+**Where it is on, it serves Information Technology and People & Culture
+only.** The list is `PUNCH_DEPARTMENTS` in that module and it is the
+**only** copy — anyone else gets `403 {"allowed": false}` and the two frontend
+pieces render nothing at all for that. Do not add a second list in TypeScript:
+the browser cannot be the authority on who a feature is for, and two lists are
+how one of them goes stale.
+
+Matching is deliberately tolerant. `PortalUser.department` holds whatever HRMS's
+own Department column says, which is **not** the canonical list in
+`pms/welcome_aboard.py` that People & Culture maintain for forms. `_dept_key()`
+lowercases, turns `&` into "and" and drops punctuation, so `IT`, `I.T.`,
+`Information Technology (IT)`, `HR`, `Human Resources` and `P&C` all land on a
+key in the set. It is an **exact match on that key, never a substring** — a
+substring rule let "Admin & Facilities" in as "Admin" and "IT Hardware Sales"
+in as "IT". Widening the pilot means adding keys here and nothing else.
+
+`HR` / `Human Resources` are in the set because the department was renamed to
+People & Culture and the HRMS column was not necessarily renamed with it.
+
+A refused caller learns nothing about the attendance system — not even whether
+it is configured.
+
+**The shift starts at 09:30, not at the punch-in.** `SHIFT_START`: a punch-in
+before 09:30 does not start the 8 h 30 min early — it still runs 09:30–18:00 —
+and the minutes before 09:30 are extra time, returned as `earlyMinutes` beside
+`shiftStart` / `shiftEnd`. A later punch-in starts the shift at the punch-in.
+The frontend's `shiftWindow()` applies the same rule; keep the two in step.
+
+## PO receipt reminders (`pms/po_reminder.py`) — FSSAI's twin, also needs cron
+
+Letters Generator › PO Receipt Reminder. Same shape as the FSSAI reminder above
+(upload replaces `PoReceiptLine` whole, ≤5 recipients each with their own mail,
+CC on the first mail only and never on a test, `AppKey.OFFER_LETTERS` gate,
+`ActivityLog` on settings and sends, same sender account via `fssai._connection`).
+
+- Reads only Vendor Name, Purchase Status, No., Description, Order Date and
+  Expected Receipt Date from the ERP purchase-line export. Header match is
+  exact, so "Buy-from Vendor No." / "Document No." are never read as "No.".
+- The mail is **two tables in the body, no attachment**: DUE IN NEXT
+  `DUE_DAYS` (7) DAYS first — expected today..today+7, its last column is the
+  expected date under the name "Due in next 7 days" — then OVERDUE, expected
+  1..`MAX_OVERDUE_DAYS` (**30**) days ago with a Days Overdue column. Anything
+  more overdue than that is left out of the mail entirely, by request.
+- `po/download/` returns the same two lists as an .xlsx for the page's
+  "Download Excel" button only; it is never mailed.
+- **Daily send: `manage.py send_po_reminders` from cron**, e.g.
+  `30 9 * * *  cd /var/www/html/apis-qa/backend && ./venv/bin/python manage.py send_po_reminders`.
+  Same rules as FSSAI's: only when switched on, once a day (`--force`),
+  silent when nothing is due. Migration `pms/0026_po_reminders`.

@@ -611,3 +611,144 @@ class HrmsBeatsTheGuessTests(TestCase):
         views._classify(row, {}, self.TODAY)
         self.assertIn('notYet', row['flags'])
         self.assertNotIn('absent', row['flags'])
+
+
+class MyPunchTests(TestCase):
+    """The intranet's punch-in popup: the caller's own punch, nobody else's,
+    and the API key never leaves the server."""
+
+    KEY = 'secret-test-key-123'
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        from accounts.models import PortalSession
+        # In a department the pilot serves - otherwise the endpoint refuses,
+        # which is what WhoSeesThePunchPopup below is about.
+        self.me = PortalUser.objects.create(employee_code='HO0014', name='Me',
+                                            email='me@apisindia.com',
+                                            department='Information Technology')
+        self.auth = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(self.me)}'}
+
+    def _get(self, rows=None, status=200, raise_exc=None, **query):
+        from unittest import mock
+        resp = mock.Mock(status_code=status)
+        resp.json.return_value = rows if rows is not None else []
+        with override_settings(PUNCH_API_URL='https://punch.example/api', PUNCH_API_KEY=self.KEY,
+                               PUNCH_POPUP_ENABLED=True), \
+                mock.patch('attendance.punch_today.requests.get',
+                           side_effect=raise_exc, return_value=resp) as get:
+            r = self.client.get('/api/attendance/my-punch/', query, **self.auth)
+        return r, get
+
+    def test_refuses_an_anonymous_caller(self):
+        self.assertEqual(self.client.get('/api/attendance/my-punch/').status_code, 401)
+
+    def test_my_punch_and_the_shift_end(self):
+        r, get = self._get([PUNCHED])
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual((body['inTime'], body['shiftEnd'], body['shiftMinutes']), ('09:34', '18:04', 510))
+        # The employee code sent upstream is the caller's, from the session.
+        self.assertEqual(get.call_args.kwargs['params']['Employeecode'], 'HO0014')
+        self.assertEqual(get.call_args.kwargs['headers']['authorization'], self.KEY)
+
+    def test_an_early_punch_still_starts_the_shift_at_half_past_nine(self):
+        r, _get = self._get([{**PUNCHED, 'InTime': '09:00'}])
+        body = r.json()
+        self.assertEqual((body['shiftStart'], body['shiftEnd'], body['earlyMinutes']), ('09:30', '18:00', 30))
+
+    def test_a_late_punch_starts_the_shift_when_it_happens(self):
+        r, _get = self._get([PUNCHED])
+        body = r.json()
+        self.assertEqual((body['shiftStart'], body['shiftEnd'], body['earlyMinutes']), ('09:34', '18:04', 0))
+
+    def test_another_code_in_the_query_is_ignored(self):
+        _r, get = self._get([PUNCHED], code='HO0099', Employeecode='HO0099')
+        self.assertEqual(get.call_args.kwargs['params']['Employeecode'], 'HO0014')
+
+    def test_a_colleagues_row_is_never_returned(self):
+        other = {**PUNCHED, 'EmployeeCode': 'HO0099', 'InTime': '07:00'}
+        r, _get = self._get([other])
+        self.assertEqual(r.json()['inTime'], '')
+
+    def test_the_key_never_reaches_the_browser(self):
+        import requests
+        for kwargs in ({'rows': [PUNCHED]}, {'status': 500},
+                       {'raise_exc': requests.ConnectionError(f'https://punch.example?k={self.KEY}')}):
+            r, _get = self._get(**kwargs)
+            self.assertNotIn(self.KEY, r.content.decode(), kwargs)
+            self.assertNotIn('punch.example', r.content.decode(), kwargs)
+
+    def test_not_set_up(self):
+        with override_settings(PUNCH_API_URL='', PUNCH_API_KEY='', POCKET_HRMS_TOKEN='',
+                               PUNCH_POPUP_ENABLED=True):
+            r = self.client.get('/api/attendance/my-punch/', **self.auth)
+        self.assertEqual((r.status_code, r.json()['configured'], r.json()['inTime']), (200, False, ''))
+
+
+
+class WhoSeesThePunchPopup(TestCase):
+    """While it is being piloted the punch popup is for Information Technology
+    and People & Culture only. The rule is the server's, not the browser's: a
+    department that is not in the pilot is refused outright, so nothing can be
+    unlocked by editing the page."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.n = 0
+
+    def _ask(self, department, enabled=True):
+        """Ask as a new employee of `department`. The upstream call is mocked
+        so an allowed caller gets a real 200 and not a 502 for the network."""
+        from unittest import mock
+        from accounts.models import PortalSession
+        self.n += 1
+        u = PortalUser.objects.create(employee_code=f'HO90{self.n:02d}', name='Someone',
+                                      email=f'someone{self.n}@apisindia.com',
+                                      department=department)
+        auth = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(u)}'}
+        resp = mock.Mock(status_code=200)
+        resp.json.return_value = []
+        with override_settings(PUNCH_API_URL='https://punch.example/api', PUNCH_API_KEY='k',
+                               PUNCH_POPUP_ENABLED=enabled), \
+                mock.patch('attendance.punch_today.requests.get', return_value=resp):
+            return self.client.get('/api/attendance/my-punch/', **auth)
+
+    def test_the_two_pilot_departments_are_served(self):
+        for dept in ('Information Technology', 'People & Culture'):
+            self.assertEqual(self._ask(dept).status_code, 200, dept)
+
+    def test_everyone_else_is_refused(self):
+        for dept in ('Sales', 'Manufacturing', 'Finance & Accounts', 'Admin & Facilities', ''):
+            r = self._ask(dept)
+            self.assertEqual(r.status_code, 403, dept)
+            self.assertIs(r.json()['allowed'], False, dept)
+
+    def test_the_spelling_hrms_uses_does_not_have_to_match_the_official_one(self):
+        """HRMS holds whatever its admin typed, not the canonical list."""
+        for dept in ('IT', 'i.t.', 'Information Technology (IT)', 'information technology',
+                     'HR', 'Human Resources', 'people and culture', 'P&C'):
+            self.assertEqual(self._ask(dept).status_code, 200, dept)
+
+    def test_a_refusal_says_nothing_about_the_attendance_system(self):
+        """A refused caller must not learn whether the API is even set up."""
+        r = self._ask('Sales')
+        self.assertEqual(r.json()['inTime'], '')
+        self.assertNotIn('punch.example', r.content.decode())
+
+    def test_a_department_the_pilot_does_not_cover_is_not_matched_loosely(self):
+        """"Admin" is not "People & Culture", and "Business Excellence" is
+        not "IT" -- a substring match would have let both in."""
+        for dept in ('Admin', 'Admin & Facilities', 'Business Excellence',
+                     'IT Hardware Sales', 'Information'):
+            self.assertEqual(self._ask(dept).status_code, 403, dept)
+
+    def test_the_pilot_is_off_unless_the_server_asks_for_it(self):
+        """The live portal sets nothing, so the whole feature is dark there --
+        including for the two departments the pilot is for."""
+        for dept in ('Information Technology', 'People & Culture', 'Sales'):
+            r = self._ask(dept, enabled=False)
+            self.assertEqual(r.status_code, 403, dept)
+            self.assertIs(r.json()['allowed'], False, dept)
