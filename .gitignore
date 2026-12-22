@@ -7,3 +7,5 @@ db.sqlite3
 # secrets and was not covered by the line above.
 .env.*
 media/
+# ERP customer lists (pms/erp_download.py): customer phone/GST/PAN, never commit
+erp_downloads/

@@ -38,3 +38,4 @@ numpy>=1.26
 # an accident we would not notice breaking: a pip resolution that drops it
 # takes the Medical Insurance tool down with an ImportError at startup.
 cryptography>=42.0
+selenium>=4.20

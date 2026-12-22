@@ -1191,3 +1191,46 @@ about the server: the FSSAI customer mail goes out mid-afternoon. Left alone
 deliberately rather than quietly corrected, because moving it changes when a
 live customer mail arrives. **Any new entry in that file is in UTC — subtract
 5h30m from the IST time you mean.**
+
+## ERP customer list download (`pms/erp_download.py`) - Selenium, not an API
+
+`manage.py download_erp_customers` signs in to the ERP (Business Central web
+client, username + password form) with `ERP_USERNAME` / `ERP_PASSWORD` from
+`.env`, types "customer list" into the ERP search bar, opens **Customer List**
+from "Go to Pages and Tasks" (page 50042, the ERP's own customer page -- NOT the
+standard Customers page 22, which has no FSSAI, City or group columns), and
+clicks Share -> Open in Excel. The list opens as a popup, so the popup's own
+Share button is tried first. `ERP_SEARCH_TEXT` / `ERP_SEARCH_RESULT` override
+the two names. The file lands in `erp_downloads/` (beside
+`manage.py`, gitignored) as `customers_<timestamp>.xlsx`. **Never under
+`media/`** -- everything there is served by URL, and the sheet carries every
+customer's phone, GST and PAN. `--show` runs the browser visibly, `--import`
+then loads it into the FSSAI reminder exactly as the page's upload does
+(replaces `FssaiCustomer` whole; an unreadable file replaces nothing).
+
+- There is no API key for the ERP, so this drives Google Chrome. **The server
+  running it needs Chrome installed**; Selenium Manager fetches the driver.
+- Business Central draws pages inside iframes, after load. `_find()` searches
+  every frame and waits; do not replace it with a plain `find_element`.
+- "Open in Excel" exports the columns of the signed-in user's own view. On
+  22-12-2026 it gave 3,585 customers, 38 columns, 622 with an FSSAI end date.
+- A link rebuilt with `urlencode` turns "APIS - Live" into `APIS+-+Live`, and
+  BC reports that company as nonexistent. Navigation goes through the search
+  bar, so no URL is built at all.
+- **The whole FSSAI day can be one cron line:** `send_fssai_reminders
+  --from-erp` downloads and loads the list, then mails, under the same rules
+  as before (switched on, recipients set, once a day). The ERP is only signed
+  in to when a mail is actually going out. If the ERP fails, the mail still
+  goes from the last list loaded and the failure goes to stderr. **The
+  portal-only rule above applies unchanged**: this is the portal's existing
+  FSSAI line with `--from-erp` added (and Chrome installed there), never a new
+  line on QA. Add the flag to that line rather than adding a second one: the
+  plain one, run first, would send before the refresh. On QA, test with
+  `download_erp_customers` (no mail) or `--from-erp --dry-run`.
+- Files in `erp_downloads/` older than `KEEP_DAYS` (30) are pruned on each run.
+- The password is typed into the sign-in box and nowhere else. A failure
+  after sign-in saves a screenshot beside the download; none is taken on the
+  sign-in page.
+- Chrome downloads into a temp folder and only the .xlsx is moved out: Chrome
+  drops its own on-device AI model (33 MB, as `downloads.htm`) into whatever
+  download folder it is given.
