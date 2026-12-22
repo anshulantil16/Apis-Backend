@@ -620,6 +620,15 @@ That arithmetic is correct and it is nobody's intention, so:
 Anything else added to Gross Earnings needs the same thought: check what it
 does at the ESI limit before assuming it only adds a row.
 
+**In-hand = Gross Earnings - PF - employee ESI.** Employee ESI is
+`rules.EMPLOYEE_ESI_PERCENT` (0.75%) of Gross Salary, rounded **up** to the
+rupee as ESIC does, **for the Plant category only**
+(`rules.EMPLOYEE_ESI_CATEGORIES`; HO and Sales in-hand stays Gross Earnings
+- PF, by request) and only where ESI applies (Gross up to the ESI limit);
+above it, it is 0. It is deducted from pay, not part of the CTC, so it moves
+`takeHome` / `takeHomeAnnual` (screen, list and PDF) and nothing else.
+`employeeEsi` is on the breakdown for the screen to show.
+
 ## Medical Insurance (`insurance/`) — we are the partner, not the portal
 
 The insurer's "SSO Auto Login — Partner Integration Guide v1.0" describes
