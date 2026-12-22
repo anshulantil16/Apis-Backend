@@ -1158,7 +1158,36 @@ CC on the first mail only and never on a test, `AppKey.OFFER_LETTERS` gate,
   more overdue than that is left out of the mail entirely, by request.
 - `po/download/` returns the same two lists as an .xlsx for the page's
   "Download Excel" button only; it is never mailed.
-- **Daily send: `manage.py send_po_reminders` from cron**, e.g.
-  `30 9 * * *  cd /var/www/html/apis-qa/backend && ./venv/bin/python manage.py send_po_reminders`.
-  Same rules as FSSAI's: only when switched on, once a day (`--force`),
-  silent when nothing is due. Migration `pms/0026_po_reminders`.
+- **Daily send: `manage.py send_po_reminders` from cron.** Same rules as
+  FSSAI's: only when switched on, once a day (`--force`), silent when nothing
+  is due. Migration `pms/0026_po_reminders`. Installed 2026-12-22 as
+  `40 9 * * * root` in `/etc/cron.d/apis-scheduled` — see the note below, which
+  applies to both reminders and is the thing to read before touching either.
+
+## Both reminder crons are PORTAL-ONLY, and the host clock is UTC
+
+Two facts about `send_fssai_reminders` and `send_po_reminders` that are not
+visible from the code and have each already caused a wrong instruction.
+
+**They are scheduled on the portal and nowhere else.** Both mails leave the
+company — FSSAI to customers' own contacts, PO to vendors — so the same line on
+QA does not test anything, it sends the same people a second mail every day.
+QA is not inert either: on 2026-12-22 a QA `--dry-run` printed `Would mail
+roshan@apisindia.com: 114 expired, 0 expiring`, meaning "Send automatically" is
+on there with a real recipient and only the absence of a cron entry is holding
+it. **Test on QA with `--dry-run` only.** The live entries are:
+
+```
+30 9 * * * root  cd /var/www/html/apis-portal/backend && ./venv/bin/python manage.py send_fssai_reminders >> /var/log/apis-fssai.log 2>&1
+40 9 * * * root  cd /var/www/html/apis-portal/backend && ./venv/bin/python manage.py send_po_reminders   >> /var/log/apis-po.log    2>&1
+```
+
+**The server's own clock is `Etc/UTC`, so those fire at 15:00 and 15:10 IST.**
+Django is `Asia/Kolkata`, so `timezone.localdate()` inside the commands is
+right and the mail covers the correct day — it is only the *firing time* that
+is shifted. Every entry in that file was written as though the numbers were
+IST, so the "e.g. `30 9`, i.e. 09:30 IST" in both command docstrings is wrong
+about the server: the FSSAI customer mail goes out mid-afternoon. Left alone
+deliberately rather than quietly corrected, because moving it changes when a
+live customer mail arrives. **Any new entry in that file is in UTC — subtract
+5h30m from the IST time you mean.**
