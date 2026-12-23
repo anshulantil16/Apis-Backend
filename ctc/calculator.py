@@ -12,6 +12,8 @@ the way P & C's sheet does it (monthly figures):
 
     Gross Salary up to Rs 21,000: employer ESI (3.25% of Gross Salary) is
         taken instead of Mediclaim; above it, Mediclaim by grade.
+    In-hand = Gross Earnings - Employer PF - employee ESI (0.75% of Gross
+        Salary, rounded up; Plant category only, and only where ESI applies).
     Employer PF = 12% of Basic, up to the PF wage ceiling (Rs 25,000): a
         Basic of Rs 16,667 gives Rs 2,000; from Rs 25,000 it is a flat
         Rs 3,000.
@@ -36,7 +38,7 @@ Pure: takes plain values, returns plain data. Nothing here touches the
 database except through the settings object passed in.
 """
 import re
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 
 from . import rules
 from .columns import OPTION_CADRES
@@ -410,6 +412,14 @@ def calculate(*, ctc_annual, cadre, grade, category, department='', designation=
     ]
     benefits_total = sum(r['monthly'] for r in benefits)
     fixed = gross + benefits_total
+    # Employee ESI: 0.75% of Gross Salary, deducted from the employee's pay,
+    # only for the Plant category and only where ESI applies (Gross up to the
+    # ESI limit) - HO and Sales in-hand is left as Gross Earnings less PF, by
+    # request. It is not part of the CTC, so it changes in-hand and nothing
+    # else. ESIC rounds an employee's contribution UP to the next rupee.
+    employee_esi = (int((Decimal(gross) * Decimal(str(rules.EMPLOYEE_ESI_PERCENT)) / 100)
+                        .quantize(Decimal('1'), rounding=ROUND_CEILING))
+                    if esi and category in rules.EMPLOYEE_ESI_CATEGORIES else 0)
     other = [
         {'label': 'Variable / Performance Pay', 'monthly': _r(vpp_annual / 12), 'annual': vpp_annual,
          'note': f'{pct}% of CTC ({vpp_rule}), paid quarterly' if pct else 'Not applicable'},
@@ -444,8 +454,10 @@ def calculate(*, ctc_annual, cadre, grade, category, department='', designation=
         'benefits': benefits, 'benefitsTotal': benefits_total, 'benefitsTotalAnnual': benefits_annual,
         'fixedMonthly': fixed, 'fixedAnnual': fixed_annual,
         # In-hand / take home, as P & C put it on Annexure A: Gross Earnings
-        # less the PF contribution.
-        'takeHome': gross_earnings - pf, 'takeHomeAnnual': gross_earnings_annual - pf * 12,
+        # less the PF contribution, and less employee ESI where ESI applies.
+        'employeeEsi': employee_esi,
+        'takeHome': gross_earnings - pf - employee_esi,
+        'takeHomeAnnual': gross_earnings_annual - (pf + employee_esi) * 12,
         'otherPayments': other,
         'totalCtcMonthly': _r(total_annual / 12), 'totalCtcAnnual': total_annual,
         'carLease': car_lease,
