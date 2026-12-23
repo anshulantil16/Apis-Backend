@@ -222,6 +222,24 @@ class NpdHodMail(NpdTracker):
         conn.assert_not_called()
         self.assertEqual(mail.outbox, [])
 
+    def test_only_the_hod_resets_and_it_needs_the_word(self):
+        from .models import NpdAccess
+        NpdAccess.objects.create(product=self.p, user=self.viewer, level='view')
+        self._update(self.owner, note='x')
+        url = f'{BASE}/reset/'
+        post = lambda u, w: self.client.post(url, {'confirm': w}, content_type='application/json', **self._auth(u))
+        self.assertFalse(self.client.get(f'{BASE}/products/', **self._auth(self.admin)).json()['canReset'])
+        self.assertTrue(self.client.get(f'{BASE}/products/', **self._auth(self.hod)).json()['canReset'])
+        self.assertEqual(post(self.admin, 'RESET').status_code, 403)     # super admin is not the HOD
+        self.assertEqual(post(self.owner, 'RESET').status_code, 403)
+        self.assertEqual(post(self.hod, 'yes').status_code, 400)
+        self.assertEqual(NpdProduct.objects.count(), 1)
+        r = post(self.hod, 'reset')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['removed']['products'], 1)
+        self.assertEqual((NpdProduct.objects.count(), NpdUpdate.objects.count(), NpdAccess.objects.count()), (0, 0, 0))
+        self.assertTrue(NpdManager.objects.filter(user=self.hod).exists())    # the HOD stays
+
     def test_an_hod_updating_mails_nobody(self):
         self.p.owner = self.hod
         self.p.save()

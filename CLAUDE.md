@@ -1299,3 +1299,7 @@ then loads it into the FSSAI reminder exactly as the page's upload does
   the directory if the API fails. A pick is matched to an intranet account by
   employee code -- no account (or no email) means it cannot be picked --
   and giving rights grants NPD Master Tracker automatically (logged).
+- **Reset** (`POST /api/npd/reset/`, `{"confirm": "RESET"}`) deletes every
+  product with its updates and rights. **NPD HOD only** (`is_hod`) -- not
+  super admins -- and the button shows only when the list says `canReset`.
+  The HOD list is kept; the counts go to the activity log.

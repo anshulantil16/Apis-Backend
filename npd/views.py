@@ -10,6 +10,7 @@
     POST  /api/npd/products/<id>/remove/     move a DONE product to the Done tab, or back; {"removed"} (HOD or super admin)
     POST  /api/npd/products/<id>/halt/       hold or drop a product mid-way, or resume it; {"halt", "reason"} (HOD or super admin)
     POST/DELETE /api/npd/products/<id>/access/  view / edit rights for one person; {"userId", "level", "stages"} (HOD or super admin)
+    POST  /api/npd/reset/                    remove every product, update and right; {"confirm": "RESET"} (NPD HOD only)
     GET   /api/npd/employees/?search=     every employee from the punch-in API, for the Rights picker (HOD or super admin)
     GET   /api/npd/people/?search=           people the HOD or a super admin may designate
     POST/DELETE /api/npd/managers/           name or remove an NPD HOD; {"userId"} (super admin)
@@ -44,7 +45,7 @@ from accounts.moderation import log_activity
 from . import employees, notify
 from .models import (BRANDS, CATEGORIES, DECISIONS, LAST_PHASE, PACK_LEVEL_STAGE, PACK_LEVELS, PHASES,
                      PROOF_STAGE, PROOF_STATUSES, STAGE_STATUSES, NpdAccess, NpdManager, NpdProduct, NpdUpdate,
-                     can_manage)
+                     can_manage, is_hod)
 
 MAX_NOTE = 4000
 
@@ -157,6 +158,7 @@ class NpdProductListView(PortalScopedAPIView):
             'brands': BRANDS, 'categories': CATEGORIES,
             'canManage': can_manage(user),
             'canSetManagers': user.is_superadmin,
+            'canReset': is_hod(user),
             'managers': [_person(m.user) for m in NpdManager.objects.select_related('user')],
             'products': [_product(p, user, manage) for p in rows],
         })
@@ -527,6 +529,31 @@ class NpdAccessView(PortalScopedAPIView):
         log_activity(user, 'updated', p, summary=f'NPD product: {p.product}',
                      detail={'rightsRemoved': gone.user.name}, request=request)
         return _fresh(p, user)
+
+
+RESET_WORD = 'RESET'
+
+
+class NpdResetView(PortalScopedAPIView):
+    """Wipe the tracker: every product, with all its updates and rights.
+    NPD HOD only, and only with {"confirm": "RESET"}. The HOD list is kept.
+    Cannot be undone; the count is written to the activity log."""
+
+    def post(self, request):
+        user, err = require_app(request, AppKey.NPD_TRACKER)
+        if err:
+            return err
+        if not is_hod(user):
+            return _err('Only the NPD HOD can reset the tracker.', http.HTTP_403_FORBIDDEN)
+        if str(request.data.get('confirm') or '').strip().upper() != RESET_WORD:
+            return _err(f'Type {RESET_WORD} to confirm.')
+        with transaction.atomic():
+            products = NpdProduct.objects.count()
+            updates = NpdUpdate.objects.count()
+            NpdProduct.objects.all().delete()     # updates and rights go with them
+        log_activity(user, 'deleted', user, summary=f'NPD Master Tracker reset: {products} products, {updates} updates removed',
+                     detail={'products': products, 'updates': updates}, request=request)
+        return Response({'removed': {'products': products, 'updates': updates}})
 
 
 class NpdEmployeesView(PortalScopedAPIView):
