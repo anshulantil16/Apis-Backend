@@ -5,8 +5,9 @@ update, stage details, brief details -- every NPD HOD (NpdManager) gets their
 own short mail, for approval or review. When an HOD writes something, nobody
 is mailed: they are the person these mails are for.
 
-Sent from NPD_EMAIL_HOST_USER (the APIS Fun Club account), falling back to
-the FSSAI sender. Same contract as Help Desk's notify: called after the save,
+Sent from NPD_EMAIL_HOST_USER -- apisfunclub@gmail.com -- and from no other
+account: without NPD_EMAIL_HOST_PASSWORD (its Google App Password) nothing is
+sent and a warning is logged. Same contract as Help Desk's notify: called after the save,
 on a thread over SMTP, and it never raises -- a mail server that is down
 cannot fail or stall an update that has already been saved.
 """
@@ -38,12 +39,24 @@ def _connection():
         use_tls=settings.EMAIL_USE_TLS, timeout=30)
 
 
+def _ready():
+    """Only the Fun Club account sends these; without its password, nothing goes."""
+    if getattr(settings, 'EMAIL_DEV_ONLY', False):
+        return True
+    if not (settings.NPD_EMAIL_HOST_USER and settings.NPD_EMAIL_HOST_PASSWORD):
+        log.warning('NPD: NPD_EMAIL_HOST_PASSWORD is not set -- HOD mail not sent')
+        return False
+    return True
+
+
 def _deliver(mails):
+    if not _ready():
+        return
     try:
         conn = _connection()
         for to, subject, body in mails:
             try:
-                EmailMessage(subject=subject, body=body, from_email=settings.NPD_EMAIL_HOST_USER or None,
+                EmailMessage(subject=subject, body=body, from_email=settings.NPD_EMAIL_HOST_USER,
                              to=[to], connection=conn).send(fail_silently=False)
             except Exception:
                 log.exception('NPD: could not notify %s -- %s', to, subject)

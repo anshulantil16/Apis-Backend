@@ -210,6 +210,18 @@ class NpdHodMail(NpdTracker):
         self.assertEqual([m.to for m in mail.outbox], [['h@apisindia.com']])
         self.assertIn('Recipe locked', mail.outbox[0].body)
 
+    def test_the_mail_comes_from_the_fun_club_account_only(self):
+        self._update(self.owner, note='hi')
+        self.assertEqual(mail.outbox[0].from_email, 'apisfunclub@gmail.com')
+
+    def test_no_fun_club_password_no_mail_from_any_other_account(self):
+        from unittest import mock
+        with override_settings(EMAIL_DEV_ONLY=False, NPD_EMAIL_HOST_PASSWORD=''), \
+                mock.patch('npd.notify.get_connection') as conn:
+            self.assertEqual(self._update(self.owner, note='hi').status_code, 200)
+        conn.assert_not_called()
+        self.assertEqual(mail.outbox, [])
+
     def test_an_hod_updating_mails_nobody(self):
         self.p.owner = self.hod
         self.p.save()
@@ -322,7 +334,6 @@ class NpdStageDetailsAndBriefs(NpdTracker):
 
     def test_hod_gives_view_and_edit_rights_on_one_product(self):
         self.assertEqual(self._rights(self.owner, self.viewer, level='view').status_code, 403)
-        self.assertEqual(self._rights(self.admin, self.outsider, level='view').status_code, 400)  # no NPD grant
         self.assertEqual(self._rights(self.admin, self.viewer, level='admin').status_code, 400)
         # view: sees it, writes nothing; the access list is shown to managers only
         r = self._rights(self.admin, self.viewer, level='view').json()
@@ -347,6 +358,42 @@ class NpdStageDetailsAndBriefs(NpdTracker):
         r = self.client.delete(f'{BASE}/products/{self.p.id}/access/?userId={self.viewer.id}', **self._auth(self.admin))
         self.assertEqual(r.json()['access'], [])
         self.assertEqual(self._list(self.viewer), [])
+
+    def test_rights_picker_lists_every_employee_from_the_punch_api(self):
+        from unittest import mock
+        from django.core.cache import cache
+        cache.delete('npd:roster')
+        api = [{'EmployeeCode': 'E3', 'EmployeeName': 'Outsider', 'Designation': 'Chemist'},
+               {'EmployeeCode': 'P99', 'EmployeeName': 'Plant Worker', 'Designation': '-'},
+               {'EmployeeCode': 'E3', 'EmployeeName': 'Outsider', 'Designation': 'Chemist'}]   # one row per person
+        reply = mock.Mock(status_code=200, json=lambda: api)
+        with mock.patch('npd.employees.punch_today._source', return_value=('https://punch.example', 'k')), \
+                mock.patch('npd.employees.requests.get', return_value=reply) as get:
+            url = f'{BASE}/employees/?search=o'
+            self.assertEqual(self.client.get(url, **self._auth(self.owner)).status_code, 403)
+            self.assertEqual(self.client.get(f'{BASE}/employees/?search=x', **self._auth(self.admin)).json()['employees'], [])
+            r = self.client.get(f'{BASE}/employees/?search=er', **self._auth(self.admin)).json()
+            self.client.get(f'{BASE}/employees/?search=er', **self._auth(self.admin))   # cached
+        self.assertEqual(get.call_count, 1)
+        self.assertNotIn('Employeecode', get.call_args.kwargs['params'])          # whole roster, no code
+        self.assertEqual(r['source'], 'api')
+        rows = {e['code']: e for e in r['employees']}
+        self.assertEqual(set(rows), {'E3', 'P99'})
+        self.assertEqual((rows['E3']['id'], rows['E3']['canSignIn'], rows['E3']['hasAccess']),
+                         (self.outsider.id, True, False))
+        self.assertEqual((rows['P99']['id'], rows['P99']['designation']), (None, ''))
+        cache.delete('npd:roster')
+        # picked by code: no intranet account is refused; an account without the tool gets it
+        body = {'level': 'view'}
+        r = self.client.post(f'{BASE}/products/{self.p.id}/access/', {**body, 'employeeCode': 'P99'},
+                             content_type='application/json', **self._auth(self.admin))
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post(f'{BASE}/products/{self.p.id}/access/', {**body, 'employeeCode': 'e3'},
+                             content_type='application/json', **self._auth(self.admin))
+        self.assertEqual(r.status_code, 200, r.content)
+        self.outsider.refresh_from_db()
+        self.assertTrue(self.outsider.can_open(AppKey.NPD_TRACKER))
+        self.assertEqual([x['id'] for x in self._list(self.outsider)], [self.p.id])
 
     def test_a_product_is_held_or_dropped_mid_way_and_resumed(self):
         self.assertEqual(self._post(self.owner, 'halt/', halt='hold').status_code, 403)

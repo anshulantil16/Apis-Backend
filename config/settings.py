@@ -396,8 +396,9 @@ FSSAI_EMAIL_HOST_USER = os.getenv('FSSAI_EMAIL_HOST_USER') or OFFER_LETTER_EMAIL
 FSSAI_EMAIL_HOST_PASSWORD = (os.getenv('FSSAI_EMAIL_HOST_PASSWORD')
                              or OFFER_LETTER_EMAIL_HOST_PASSWORD)
 
-# NPD Master Tracker: the mail to the NPD HOD when the person given access to
-# a product updates it. Meant to go from the APIS Fun Club account; unset, it
-# uses the FSSAI sender (and through it the letters account).
-NPD_EMAIL_HOST_USER = os.getenv('NPD_EMAIL_HOST_USER') or FSSAI_EMAIL_HOST_USER
-NPD_EMAIL_HOST_PASSWORD = os.getenv('NPD_EMAIL_HOST_PASSWORD') or FSSAI_EMAIL_HOST_PASSWORD
+# NPD Master Tracker: the mail to the NPD HOD when the assigned person or
+# anyone with edit rights updates a product. It goes from the APIS Fun Club
+# Gmail account ONLY -- there is no fallback to another sender. Without its
+# Google App Password the mail is not sent at all.
+NPD_EMAIL_HOST_USER = os.getenv('NPD_EMAIL_HOST_USER') or 'apisfunclub@gmail.com'
+NPD_EMAIL_HOST_PASSWORD = os.getenv('NPD_EMAIL_HOST_PASSWORD', '')

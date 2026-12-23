@@ -1263,8 +1263,9 @@ then loads it into the FSSAI reminder exactly as the page's upload does
 - **The HOD is mailed when the assigned person writes anything** on a product
   (update, stage details, brief) -- `npd/notify.py`, one mail per HOD, called
   after the save, never raises. **An HOD's own update mails nobody.** Sender
-  is `NPD_EMAIL_HOST_USER` / `_PASSWORD` (the APIS Fun Club account), falling
-  back to the FSSAI sender.
+  is **apisfunclub@gmail.com only** (`NPD_EMAIL_HOST_USER`, default that
+  address; `NPD_EMAIL_HOST_PASSWORD` its App Password). No fallback sender:
+  without the password nothing is sent.
 - Brand and Category are dropdowns from `BRANDS` / `CATEGORIES` in
   `npd/models.py`; the frontend reads them from the list endpoint.
 - **Drop / Hold** (`NpdHaltView`, `products/<id>/halt/`, HOD or super admin):
@@ -1291,3 +1292,10 @@ then loads it into the FSSAI reminder exactly as the page's upload does
   need every stage (`can_update`). The response's `editStages` drives the UI;
   `access` (the list) goes to managers only. Anyone who is not an HOD writing
   -- owner or rights holder -- mails the HODs, same as before.
+- **The Rights picker lists every employee from the punch-in API**
+  (`npd/employees.py`, `GET /api/npd/employees/`): the same `API_URL` /
+  `API_KEY` source as `attendance/punch_today.py`, asked for today with no
+  employee code, which returns one row per employee. Cached 6 h; falls back to
+  the directory if the API fails. A pick is matched to an intranet account by
+  employee code -- no account (or no email) means it cannot be picked --
+  and giving rights grants NPD Master Tracker automatically (logged).
