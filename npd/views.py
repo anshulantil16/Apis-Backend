@@ -10,6 +10,8 @@
     POST  /api/npd/products/<id>/remove/     move a DONE product to the Done tab, or back; {"removed"} (HOD or super admin)
     POST  /api/npd/products/<id>/halt/       hold or drop a product mid-way, or resume it; {"halt", "reason"} (HOD or super admin)
     POST/DELETE /api/npd/products/<id>/access/  view / edit rights for one person; {"userId", "level", "stages"} (HOD or super admin)
+    POST  /api/npd/reset/                    remove every product, update and right; {"confirm": "RESET"} (NPD HOD only)
+    GET   /api/npd/employees/?search=     every employee from the punch-in API, for the Rights picker (HOD or super admin)
     GET   /api/npd/people/?search=           people the HOD or a super admin may designate
     POST/DELETE /api/npd/managers/           name or remove an NPD HOD; {"userId"} (super admin)
 
@@ -40,10 +42,10 @@ from accounts.auth import PortalScopedAPIView, require_app
 from accounts.models import AppKey, PortalUser
 from accounts.moderation import log_activity
 
-from . import notify
+from . import employees, notify
 from .models import (BRANDS, CATEGORIES, DECISIONS, LAST_PHASE, PACK_LEVEL_STAGE, PACK_LEVELS, PHASES,
                      PROOF_STAGE, PROOF_STATUSES, STAGE_STATUSES, NpdAccess, NpdManager, NpdProduct, NpdUpdate,
-                     can_manage)
+                     can_manage, is_hod)
 
 MAX_NOTE = 4000
 
@@ -156,6 +158,7 @@ class NpdProductListView(PortalScopedAPIView):
             'brands': BRANDS, 'categories': CATEGORIES,
             'canManage': can_manage(user),
             'canSetManagers': user.is_superadmin,
+            'canReset': is_hod(user),
             'managers': [_person(m.user) for m in NpdManager.objects.select_related('user')],
             'products': [_product(p, user, manage) for p in rows],
         })
@@ -476,9 +479,22 @@ class NpdAccessView(PortalScopedAPIView):
         user, p, err = self._guard(request, pk)
         if err:
             return err
-        who, problem = _designatable(request.data.get('userId'))
-        if problem:
-            return _err(problem)
+        # Picked from the punch-API roster by employee code (or, older
+        # clients, by intranet user id).
+        code = str(request.data.get('employeeCode') or '').strip()
+        if code:
+            who = employees.account_for(code)
+            if not who:
+                return _err(f'{code} has no intranet account yet, so could not sign in to see the product.')
+            if not who.can_sign_in:
+                return _err(f'{who.name} has no email address on the intranet, so cannot sign in.')
+        else:
+            try:
+                who = PortalUser.objects.get(pk=int(request.data.get('userId')), is_active=True)
+            except (TypeError, ValueError, PortalUser.DoesNotExist):
+                return _err('Choose a person.')
+            if not who.can_sign_in:
+                return _err(f'{who.name} cannot sign in to the intranet.')
         level = request.data.get('level')
         if level not in ('view', 'edit'):
             return _err('Choose View or Edit.')
@@ -488,6 +504,12 @@ class NpdAccessView(PortalScopedAPIView):
         stages = sorted(set(stages)) if level == 'edit' else []
         if len(stages) == len(PHASES):
             stages = []                       # every stage ticked = the whole product
+        # Rights are no use without the tool: give them NPD Master Tracker too.
+        if not who.can_open(AppKey.NPD_TRACKER):
+            who.app_access = [*(who.app_access or []), AppKey.NPD_TRACKER]
+            who.save(update_fields=['app_access'])
+            log_activity(user, 'updated', who, summary=f'NPD Master Tracker granted to {who.name} (product rights)',
+                         request=request)
         NpdAccess.objects.update_or_create(product=p, user=who, defaults={
             'level': level, 'stages': stages, 'granted_by': user.name or user.email or ''})
         log_activity(user, 'updated', p, summary=f'NPD product: {p.product}',
@@ -507,6 +529,63 @@ class NpdAccessView(PortalScopedAPIView):
         log_activity(user, 'updated', p, summary=f'NPD product: {p.product}',
                      detail={'rightsRemoved': gone.user.name}, request=request)
         return _fresh(p, user)
+
+
+RESET_WORD = 'RESET'
+
+
+class NpdResetView(PortalScopedAPIView):
+    """Wipe the tracker: every product, with all its updates and rights.
+    NPD HOD only, and only with {"confirm": "RESET"}. The HOD list is kept.
+    Cannot be undone; the count is written to the activity log."""
+
+    def post(self, request):
+        user, err = require_app(request, AppKey.NPD_TRACKER)
+        if err:
+            return err
+        if not is_hod(user):
+            return _err('Only the NPD HOD can reset the tracker.', http.HTTP_403_FORBIDDEN)
+        if str(request.data.get('confirm') or '').strip().upper() != RESET_WORD:
+            return _err(f'Type {RESET_WORD} to confirm.')
+        with transaction.atomic():
+            products = NpdProduct.objects.count()
+            updates = NpdUpdate.objects.count()
+            NpdProduct.objects.all().delete()     # updates and rights go with them
+        log_activity(user, 'deleted', user, summary=f'NPD Master Tracker reset: {products} products, {updates} updates removed',
+                     detail={'products': products, 'updates': updates}, request=request)
+        return Response({'removed': {'products': products, 'updates': updates}})
+
+
+class NpdEmployeesView(PortalScopedAPIView):
+    """Every employee, from the punch-in API, for the Rights picker. HOD or super admin.
+
+    Each row says whether the person has an intranet account (`id`) and can
+    sign in -- only they can be given rights -- and whether they already
+    have the tool (giving rights grants it)."""
+
+    def get(self, request):
+        user, err = require_app(request, AppKey.NPD_TRACKER)
+        if err:
+            return err
+        if not can_manage(user):
+            return _err('Only the NPD HOD or a super admin can give rights.', http.HTTP_403_FORBIDDEN)
+        q = str(request.query_params.get('search') or '').strip().lower()
+        rows, source = employees.roster()
+        if len(q) >= 2:
+            rows = [r for r in rows if q in r['name'].lower() or q == r['code'].lower()
+                    or q in r['designation'].lower()]
+        else:
+            rows = []
+        rows = rows[:20]
+        accounts = {u.employee_code.upper(): u for u in PortalUser.objects.filter(
+            is_active=True, employee_code__in=[r['code'] for r in rows]) if u.employee_code}
+        out = []
+        for r in rows:
+            u = accounts.get(r['code'].upper())
+            out.append({**r, 'id': u.id if u else None,
+                        'canSignIn': bool(u and u.can_sign_in),
+                        'hasAccess': bool(u and u.can_open(AppKey.NPD_TRACKER))})
+        return Response({'source': source, 'employees': out})
 
 
 class NpdPeopleView(PortalScopedAPIView):

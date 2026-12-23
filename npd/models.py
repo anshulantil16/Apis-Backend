@@ -243,6 +243,14 @@ class NpdAccess(models.Model):
         constraints = [models.UniqueConstraint(fields=['product', 'user'], name='npd_access_once')]
 
 
+def is_hod(user):
+    """An NPD HOD (not merely a super admin) who can still open the tracker."""
+    if not (user and user.is_active):
+        return False
+    from accounts.models import AppKey
+    return user.can_open(AppKey.NPD_TRACKER) and NpdManager.objects.filter(user=user).exists()
+
+
 def can_manage(user):
     """Super admin, or an NPD HOD who can still open the tracker."""
     if not (user and user.is_active):

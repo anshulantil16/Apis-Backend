@@ -12,5 +12,7 @@ urlpatterns = [
     path('products/<int:pk>/halt/', views.NpdHaltView.as_view()),
     path('products/<int:pk>/access/', views.NpdAccessView.as_view()),
     path('people/', views.NpdPeopleView.as_view()),
+    path('employees/', views.NpdEmployeesView.as_view()),
+    path('reset/', views.NpdResetView.as_view()),
     path('managers/', views.NpdManagersView.as_view()),
 ]
