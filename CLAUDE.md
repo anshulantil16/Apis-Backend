@@ -1251,3 +1251,43 @@ then loads it into the FSSAI reminder exactly as the page's upload does
 - Chrome downloads into a temp folder and only the .xlsx is moved out: Chrome
   drops its own on-device AI model (33 MB, as `downloads.htm`) into whatever
   download folder it is given.
+
+## NPD Master Tracker (`npd/`) - the HOD runs it, the assigned person updates
+
+- **NPD HOD** (`NpdManager`, named by a super admin from the page's "NPD HOD"
+  button) adds products, chooses who may update each one ("Give access to",
+  `owner`), changes that later, and removes finished products. `can_manage()`
+  is the one check -- super admin or an HOD who still has the NPD grant.
+- **The NPD HOD can view and edit every product**, whoever it is assigned to
+  (same as a super admin). An HOD's own updates still mail nobody.
+- **The HOD is mailed when the assigned person writes anything** on a product
+  (update, stage details, brief) -- `npd/notify.py`, one mail per HOD, called
+  after the save, never raises. **An HOD's own update mails nobody.** Sender
+  is `NPD_EMAIL_HOST_USER` / `_PASSWORD` (the APIS Fun Club account), falling
+  back to the FSSAI sender.
+- Brand and Category are dropdowns from `BRANDS` / `CATEGORIES` in
+  `npd/models.py`; the frontend reads them from the list endpoint.
+- **Drop / Hold** (`NpdHaltView`, `products/<id>/halt/`, HOD or super admin):
+  stops a product that is not yet done -- `halt` = `hold` (paused) or
+  `dropped`, with an optional reason. A stopped product takes no updates
+  (`canUpdate` is false, every write view refuses), leaves the Tracker tab for
+  "Hold / Dropped" and is not counted as in progress. Nothing is deleted;
+  `halt: ""` resumes / restores it where it stopped.
+- Brief details show the latest three (newest first) in View details only (not
+  on the main page), with a "more" button for older ones; the Excel carries
+  all of them in the Products sheet. The Artwork proofs sheet's Remarks column
+  lists every accept / reject entered against that proof, with its details.
+- **The Update form writes `kind='progress'`** (`stages/<n>/` with
+  `"progress": true`): a stage from the dropdown, details, optional "complete",
+  no activity. These show **only in View details** ("Updates", latest three +
+  more) and in the Excel's "Updates" column; the stage popups leave them out.
+  The stage popup's own Add form still writes `kind='stage'` and must name an
+  activity.
+- **View / edit rights** (`NpdAccess`, `products/<id>/access/`, HOD or super
+  admin). A product is listed only to the HOD, super admins, its owner and
+  people with a rights row -- everyone else with the NPD grant sees nothing of
+  it. `edit_stages(user)` is the one write check: owner / HOD / super admin / Edit
+  with no stages = every stage; Edit with stages = those only. Brief details
+  need every stage (`can_update`). The response's `editStages` drives the UI;
+  `access` (the list) goes to managers only. Anyone who is not an HOD writing
+  -- owner or rights holder -- mails the HODs, same as before.
