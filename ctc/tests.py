@@ -505,6 +505,34 @@ class Calculator(TestCase):
         self.assertEqual((ben['Employer ESI Contribution'], ben['Mediclaim Charges']), (0, 450))
         self.assertEqual(ben['Statutory Bonus'], 0)
 
+    def test_in_hand_takes_off_employee_esi_for_plant_only_where_esi_applies(self):
+        import math
+        # HO and Sales keep in-hand as Gross Earnings less PF, ESI or not.
+        for category, dept in (('HO', ''), ('Sales', 'Sales')):
+            b = self.calc(ctc_annual=264000, cadre='O', grade='O5', category=category,
+                          department=dept, work_location='Uttar Pradesh')
+            self.assertLessEqual(b['grossSalary'], 21000)
+            pf = {x['label']: x['monthly'] for x in b['benefits']}['Employer PF Contribution']
+            self.assertEqual(b['employeeEsi'], 0, category)
+            self.assertEqual(b['takeHome'], b['grossEarnings'] - pf, category)
+
+        small = self.calc(ctc_annual=264000, cadre='O', grade='O5', category='Plant',
+                          work_location='Uttar Pradesh')
+        self.assertLessEqual(small['grossSalary'], 21000)
+        pf = {x['label']: x['monthly'] for x in small['benefits']}['Employer PF Contribution']
+        emp_esi = math.ceil(small['grossSalary'] * 0.75 / 100 - 1e-9)
+        self.assertGreater(emp_esi, 0)
+        self.assertEqual(small['employeeEsi'], emp_esi)
+        self.assertEqual(small['takeHome'], small['grossEarnings'] - pf - emp_esi)
+        self.assertEqual(small['takeHomeAnnual'], small['grossEarningsAnnual'] - (pf + emp_esi) * 12)
+        # Employee ESI is deducted from pay, not part of the CTC.
+        self.assertEqual(small['totalCtcAnnual'], 264000)
+
+        big = self.calc(ctc_annual=330000, cadre='O', grade='O3', category='Plant', work_location='Delhi')
+        pf = {x['label']: x['monthly'] for x in big['benefits']}['Employer PF Contribution']
+        self.assertEqual(big['employeeEsi'], 0)
+        self.assertEqual(big['takeHome'], big['grossEarnings'] - pf)
+
     def test_pf_is_12_percent_of_basic_capped_at_3000(self):
         def pf_for(ctc):
             b = self.calc(ctc_annual=ctc, cadre='O', grade='O3', category='HO', work_location='Delhi')

@@ -28,6 +28,8 @@ HRA_PERCENT = {'D': 50, 'C': 50, 'M': 50, 'O': 50, 'W': 20}   # of Basic
 PF_PERCENT = 12                          # employer, of Basic up to the PF wage ceiling
                                          # (Rs 25,000 -> PF never above Rs 3,000)
 ESI_PERCENT = 3.25                       # employer, of gross salary — small salaries only
+EMPLOYEE_ESI_PERCENT = 0.75              # employee, of gross salary — taken off in-hand where ESI applies
+EMPLOYEE_ESI_CATEGORIES = ('Plant',)     # only these categories have it taken off in-hand (not HO, Sales)
 BONUS_PERCENT = 8.33                     # statutory, of Basic — small salaries only
 
 GIFT_MONTHLY = {'D': 1250, 'C': 1250, 'M': 1250, 'O': 0, 'W': 0}   # Rs 15,000 a year, paid quarterly

@@ -6,6 +6,7 @@ from unittest import mock
 import openpyxl
 from django.core import mail
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.conf import settings
 from django.test import Client, TestCase, override_settings
 
@@ -206,3 +207,66 @@ class WhichAccountTheReminderGoesOutFrom(TestCase):
         import config.settings as conf
         self.assertEqual(conf.FSSAI_EMAIL_HOST_USER or conf.OFFER_LETTER_EMAIL_HOST_USER,
                          conf.OFFER_LETTER_EMAIL_HOST_USER)
+
+
+class ErpImportRefusesAPartialDownload(TestCase):
+    """A half-finished ERP export must not quietly replace the whole customer
+    list: it would still be dated today and marked 'ERP auto-download', and the
+    only visible sign would be a much shorter mail."""
+
+    def setUp(self):
+        from pms.management.commands.download_erp_customers import Command
+        self.cmd = Command()
+        self.cmd.stdout = io.StringIO()
+
+    def _write(self, rows):
+        import tempfile
+        from pathlib import Path
+        buf = xlsx(rows)
+        path = Path(tempfile.mkdtemp()) / 'customers_20261223_090000.xlsx'
+        path.write_bytes(buf.getvalue())
+        return path
+
+    def test_a_much_smaller_download_is_refused_and_the_list_is_kept(self):
+        FssaiCustomer.objects.create(code='C000052', name='Goyal Enterprises',
+                                     end_date=date(2027, 7, 17))
+        cfg = FssaiReminderConfig.get()
+        cfg.row_count = 600
+        cfg.file_name = 'yesterday.xlsx'
+        cfg.save()
+
+        with self.assertRaises(CommandError) as caught:
+            self.cmd._import(self._write(SHEET[:2]))
+
+        self.assertIn('part of the export', str(caught.exception))
+        cfg.refresh_from_db()
+        self.assertEqual(cfg.row_count, 600)
+        self.assertEqual(cfg.file_name, 'yesterday.xlsx')
+        self.assertEqual(FssaiCustomer.objects.count(), 1)
+
+    def test_allow_shrink_imports_it_anyway(self):
+        cfg = FssaiReminderConfig.get()
+        cfg.row_count = 600
+        cfg.save()
+
+        self.cmd._import(self._write(SHEET[:2]), allow_shrink=True)
+
+        cfg.refresh_from_db()
+        self.assertEqual(cfg.row_count, 2)
+        self.assertEqual(cfg.uploaded_by, 'ERP auto-download')
+
+    def test_the_first_ever_download_has_nothing_to_compare_against(self):
+        self.assertEqual(FssaiReminderConfig.get().row_count, 0)
+
+        self.cmd._import(self._write(SHEET[:2]))
+
+        self.assertEqual(FssaiReminderConfig.get().row_count, 2)
+
+    def test_a_normal_sized_download_still_replaces_the_list(self):
+        cfg = FssaiReminderConfig.get()
+        cfg.row_count = 8
+        cfg.save()
+
+        self.cmd._import(self._write(SHEET))
+
+        self.assertEqual(FssaiReminderConfig.get().row_count, 6)
