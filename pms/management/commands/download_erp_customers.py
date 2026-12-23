@@ -10,6 +10,12 @@ Needs ERP_USERNAME and ERP_PASSWORD in .env, and Google Chrome installed.
 --import does exactly what the FSSAI page's upload does: the customer table is
 replaced whole by this file. If the file cannot be read, nothing is replaced.
 Run it from cron before send_fssai_reminders to keep that list current.
+
+A download that comes back far smaller than the last one is refused rather than
+imported (see SHRINK_LIMIT): a half-finished export would otherwise replace the
+whole list with a handful of customers and still look like a good run, dated
+today and marked "ERP auto-download". Pass --allow-shrink when the list really
+has shrunk that much.
 """
 from pathlib import Path
 
@@ -22,6 +28,11 @@ from pms import erp_download
 
 KEEP_DAYS = 30  # a daily run would otherwise keep every copy forever
 
+# Refuse to replace the list when a download yields less than this share of the
+# rows the last one did. A partial export is silent otherwise - the mail simply
+# covers a few customers instead of all of them, and nothing looks wrong.
+SHRINK_LIMIT = 0.5
+
 
 class Command(BaseCommand):
     help = 'Sign in to the ERP, export the Customer List to Excel, optionally load it for FSSAI.'
@@ -31,8 +42,10 @@ class Command(BaseCommand):
         parser.add_argument('--show', action='store_true', help='Show the browser instead of headless.')
         parser.add_argument('--import', dest='do_import', action='store_true',
                             help='Replace the FSSAI reminder customer list with the downloaded file.')
+        parser.add_argument('--allow-shrink', dest='allow_shrink', action='store_true',
+                            help='Import even if the download has far fewer customers than the last one.')
 
-    def handle(self, *args, out=None, show=False, do_import=False, **opts):
+    def handle(self, *args, out=None, show=False, do_import=False, allow_shrink=False, **opts):
         # NOT under MEDIA_ROOT: everything there is served by URL (config/urls.py),
         # and these sheets carry every customer's phone, GST and PAN numbers.
         folder = Path(out) if out else Path(settings.BASE_DIR) / 'erp_downloads'
@@ -49,7 +62,7 @@ class Command(BaseCommand):
         self._prune(folder)
 
         if do_import:
-            self._import(stamped)
+            self._import(stamped, allow_shrink=allow_shrink)
 
     def _prune(self, folder):
         """Delete this command's own files older than KEEP_DAYS - only the
@@ -61,7 +74,7 @@ class Command(BaseCommand):
                 if p.stat().st_mtime < cutoff:
                     p.unlink(missing_ok=True)
 
-    def _import(self, path):
+    def _import(self, path, allow_shrink=False):
         from accounts.moderation import log_activity
         from pms import fssai
         from pms.models import FssaiCustomer, FssaiReminderConfig
@@ -75,10 +88,18 @@ class Command(BaseCommand):
             raise CommandError('Downloaded, but no customer in it has a readable FSSAI end date - '
                                'FSSAI list left as it was. Does the ERP view show the FSSAI columns?')
 
+        cfg = FssaiReminderConfig.get()
+        before = cfg.row_count or 0
+        if before and len(rows) < before * SHRINK_LIMIT and not allow_shrink:
+            raise CommandError(
+                f'Downloaded, but it has only {len(rows)} customers with an FSSAI end date '
+                f'against {before} last time - that looks like a part of the export, not all '
+                f'of it, so the FSSAI list was left as it was. Check the ERP view, or pass '
+                f'--allow-shrink if the list really is this much smaller now.')
+
         with transaction.atomic():
             FssaiCustomer.objects.all().delete()
             FssaiCustomer.objects.bulk_create([FssaiCustomer(**r) for r in rows], batch_size=1000)
-            cfg = FssaiReminderConfig.get()
             cfg.file_name = path.name[:255]
             cfg.uploaded_by = 'ERP auto-download'
             cfg.uploaded_at = timezone.now()

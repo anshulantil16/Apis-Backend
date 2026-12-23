@@ -1074,8 +1074,8 @@ whose end date cannot be read is reported back, never guessed.
   not just a session — the recipients setting decides where a customer list
   is mailed. Settings changes and sends are written to `ActivityLog`.
 - "Test to me" sends only to the caller's own directory address.
-- **The daily send is `manage.py send_fssai_reminders`, run from cron** (e.g.
-  `30 9 * * *`). Nothing sends on its own without that entry. It does nothing
+- **The daily send is `manage.py send_fssai_reminders`, run from cron**
+  (`0 4 * * *` UTC = 09:30 IST). Nothing sends on its own without that entry. It does nothing
   unless the page's "Send automatically" is on, sends at most once per day
   (`--force` overrides), and stays silent when nobody is due.
 - **The sender is `FSSAI_EMAIL_HOST_USER` / `FSSAI_EMAIL_HOST_PASSWORD`,
@@ -1161,8 +1161,9 @@ CC on the first mail only and never on a test, `AppKey.OFFER_LETTERS` gate,
 - **Daily send: `manage.py send_po_reminders` from cron.** Same rules as
   FSSAI's: only when switched on, once a day (`--force`), silent when nothing
   is due. Migration `pms/0026_po_reminders`. Installed 2026-12-22 as
-  `40 9 * * * root` in `/etc/cron.d/apis-scheduled` — see the note below, which
-  applies to both reminders and is the thing to read before touching either.
+  `40 9 * * * root` in `/etc/cron.d/apis-scheduled`, i.e. 15:10 IST — see the
+  note below, which applies to both reminders and is the thing to read before
+  touching either.
 
 ## Both reminder crons are PORTAL-ONLY, and the host clock is UTC
 
@@ -1178,19 +1179,20 @@ on there with a real recipient and only the absence of a cron entry is holding
 it. **Test on QA with `--dry-run` only.** The live entries are:
 
 ```
-30 9 * * * root  cd /var/www/html/apis-portal/backend && ./venv/bin/python manage.py send_fssai_reminders >> /var/log/apis-fssai.log 2>&1
+0 4 * * * root  cd /var/www/html/apis-portal/backend && ./venv/bin/python manage.py send_fssai_reminders --from-erp >> /var/log/apis-fssai.log 2>&1
 40 9 * * * root  cd /var/www/html/apis-portal/backend && ./venv/bin/python manage.py send_po_reminders   >> /var/log/apis-po.log    2>&1
 ```
 
-**The server's own clock is `Etc/UTC`, so those fire at 15:00 and 15:10 IST.**
+**The server's own clock is `Etc/UTC`, so the numbers are UTC, not IST.**
 Django is `Asia/Kolkata`, so `timezone.localdate()` inside the commands is
 right and the mail covers the correct day — it is only the *firing time* that
-is shifted. Every entry in that file was written as though the numbers were
-IST, so the "e.g. `30 9`, i.e. 09:30 IST" in both command docstrings is wrong
-about the server: the FSSAI customer mail goes out mid-afternoon. Left alone
-deliberately rather than quietly corrected, because moving it changes when a
-live customer mail arrives. **Any new entry in that file is in UTC — subtract
-5h30m from the IST time you mean.**
+is shifted. Every entry in that file was originally written as though the
+numbers were IST and they are not. The FSSAI line was corrected on 2026-12-23
+on Anshul's instruction: `30 9` (which was going out 15:00 IST) became `0 4`,
+so the customer mail now leaves at **09:30 IST** as its docstring always
+claimed. **The PO line is still `40 9`, i.e. 15:10 IST** — not moved, because
+it mails vendors and is a separate decision. **Any new entry in that file is in
+UTC — subtract 5h30m from the IST time you mean.**
 
 ## ERP customer list download (`pms/erp_download.py`) - Selenium, not an API
 
@@ -1214,6 +1216,12 @@ then loads it into the FSSAI reminder exactly as the page's upload does
   every frame and waits; do not replace it with a plain `find_element`.
 - "Open in Excel" exports the columns of the signed-in user's own view. On
   22-12-2026 it gave 3,585 customers, 38 columns, 622 with an FSSAI end date.
+- **`--import` refuses a download that is less than half the size of the last
+  one** (`SHRINK_LIMIT`), because a part-finished export is otherwise silent:
+  it replaces the whole list, dates itself today, says "ERP auto-download", and
+  the only sign is a much shorter mail. `--allow-shrink` overrides it, and the
+  first ever import has nothing to compare against. When `--from-erp` hits this
+  the mail still goes from the list already loaded.
 - A link rebuilt with `urlencode` turns "APIS - Live" into `APIS+-+Live`, and
   BC reports that company as nonexistent. Navigation goes through the search
   bar, so no URL is built at all.
