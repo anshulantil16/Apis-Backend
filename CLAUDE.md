@@ -1303,3 +1303,68 @@ then loads it into the FSSAI reminder exactly as the page's upload does
   product with its updates and rights. **NPD HOD only** (`is_hod`) -- not
   super admins -- and the button shows only when the list says `canReset`.
   The HOD list is kept; the counts go to the activity log.
+
+## Manpower Planning (`manpowerplan/`) — a signed budget, and requests past it
+
+A different tool from Plant Manpower (`manpower/`), which is the plants' daily
+*register* of hours worked. This one holds the **sanctioned headcount** and the
+requests to exceed it. Gated on `AppKey.MANPOWER_PLAN` (`'manpower-plan'`).
+
+**The sanctioned number is never edited by an approval.** A department's
+effective headcount is `BudgetLine.sanctioned` plus every approved
+`Requisition` covering the day asked about, computed in `effective_for()` and
+never written back. Writing it back would destroy the thing the budget is for
+— the signed figure still has to read 367 in March whatever happened in
+between — and would make a request impossible to withdraw or let expire.
+
+**The 2026-27 sheet is seeded in migration `0002` and reconciles six ways.**
+20 rows: on-roll staff 50, on-roll workers 33, contract workers 271, contract
+staff 6, upcoming 7, **total 367**. `seed.check_budget()` asserts all six plus
+every row's own columns, the migration refuses to seed if any of it fails, and
+a test proves `check_budget` catches a planted typo. Transcribing twenty rows
+by hand is the realistic failure here and no reviewer would catch it by eye.
+
+Two things on the paper are deliberately kept rather than tidied:
+
+- **Two rows carry a handwritten amendment that contradicts the print** (QC
+  and Boiler, both On-roll W). The **printed** figure is used, because that is
+  what the column totals add up to and what the HOD signed under; each row's
+  `note` says so and the screen prints it.
+- **HRMS lists BLOW MOULDING MACHINE twice** (`BBM`, `PBM`) and has **no
+  Operation department** though the budget has an Operation row. Both are
+  kept as they are — `OPS` is marked `in_hrms=False` and the screen says "not
+  in HRMS". Merging or inventing would hide a gap only HRMS can close.
+
+**The ladder is RM → HOD → Plant Head → HR** (`Requisition.LADDER`, the only
+place the order is written). All four `RequisitionStep` rows are created when
+the request is raised, so the whole ladder is visible from the first moment.
+
+- **A rung the raiser holds is `SKIPPED`, never `APPROVED`.** They did not
+  approve anything; they are simply not asked to approve their own request,
+  and the trail has to be able to say which of the two happened.
+- **A rung with nobody named blocks the request, and the form refuses to
+  raise one.** Better a refusal at the point of asking than a request parked
+  forever on an empty role, looking live. Removing the last holder of a rung
+  that has requests waiting on it is refused for the same reason.
+- **`may_act()` excludes super admins.** Approving headcount is a
+  line-management act and the intranet's administrator is not in that line.
+  They can see everything (so somebody can answer "where is this stuck") and
+  approve nothing.
+- Naming somebody as an approver **grants them the tool** (logged). An
+  approver who cannot open it can never approve.
+
+**The actual column is read, never stored, and says when it is incomplete**
+(`roster.py`). It comes from the punch feed, the same source as the punch
+popup. Three rules:
+
+- **A department the feed spells differently is counted as `unmatched`, never
+  guessed into the nearest one.** The list goes back with every answer and the
+  page prints it — a department quietly missing forty contract workers reads
+  exactly like one that is under strength.
+- **`key()` drops the connector rather than normalising it**: "Filling &
+  Packaging" and "Filling and Packaging" must produce the same key, and a
+  full stop is deleted rather than spaced so `I.T.` matches `IT`. Getting the
+  first wrong loses the 100-person Filling department.
+- **The directory fallback is marked `partial`.** Most of the 271 contract
+  workers have no intranet account, so a directory-sourced actual is not a
+  smaller number, it is a different question — the page says so.

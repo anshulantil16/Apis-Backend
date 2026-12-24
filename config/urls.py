@@ -54,6 +54,7 @@ urlpatterns = [
     path('api/chat/',        include('chat.urls')),
     path('api/ctc/',         include('ctc.urls')),
     path('api/npd/',         include('npd.urls')),
+    path('api/manpowerplan/', include('manpowerplan.urls')),
     path('api/marketwatch/', include('marketwatch.urls')),
     path('api/insurance/',   include('insurance.urls')),
     path('api/attendance/',  include('attendance.urls')),

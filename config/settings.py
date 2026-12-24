@@ -62,6 +62,7 @@ INSTALLED_APPS = [
     'policies',
     'ctc',
     'npd',
+    'manpowerplan',
     'chat',
     'marketwatch',
     'insurance',
