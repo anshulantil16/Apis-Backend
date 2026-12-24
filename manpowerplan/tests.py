@@ -8,16 +8,29 @@ from django.utils import timezone
 from accounts.models import AppKey, PortalSession, PortalUser
 
 from . import roster
-from .models import (FY, BudgetLine, Department, DeptRole, Requisition, RequisitionStep,
-                     effective_for, key, may_act, next_number, pending_for)
+from . import rights as R
+from .models import (FY, Access, BudgetLine, Department, DeptRole, Requisition,
+                     RequisitionStep, effective_for, key, may_act, next_number, pending_for)
 from .seed import BUDGET_2627, SIGNED_TOTALS, check_budget
 
 
-def person(code, name, grant=True, superadmin=False, department=''):
-    return PortalUser.objects.create(
+def person(code, name, grant=True, superadmin=False, department='',
+           level=None, scope=Access.PLANT, departments=()):
+    """Somebody on the directory, optionally with rights inside the tool.
+
+    `level=None` is the real default a new person has: the tool granted and
+    no access row, which `rights.py` treats as a viewer. Every test that
+    raises or reads has to say what it gave them, which is the point.
+    """
+    who = PortalUser.objects.create(
         employee_code=code, name=name, email=f'{code.lower()}@apisindia.com',
         department=department, is_superadmin=superadmin,
         app_access=[AppKey.MANPOWER_PLAN.value] if grant else [])
+    if level:
+        row = Access.objects.create(user=who, level=level, scope=scope)
+        if departments:
+            row.departments.set(departments)
+    return who
 
 
 def client_for(user):
@@ -114,7 +127,8 @@ class HeadcountNeverGuesses(TestCase):
 class TheLadder(TestCase):
     def setUp(self):
         self.dept = Department.objects.get(code='PRD')
-        self.raiser = person('E1', 'Raiser', department='Production')
+        self.raiser = person('E1', 'Raiser', department='Production',
+                             level=Access.SUPERVISOR, scope=Access.OWN)
         self.rm = person('E2', 'The RM')
         self.hod = person('E3', 'The HOD')
         self.plant = person('E4', 'Plant Head')
@@ -302,7 +316,7 @@ class WhoCanSeeWhat(TestCase):
     def test_the_last_approver_of_a_busy_rung_cannot_be_removed(self):
         boss = person('E1', 'Admin', superadmin=True)
         dept = Department.objects.get(code='PRD')
-        raiser = person('E2', 'Raiser')
+        raiser = person('E2', 'Raiser', level=Access.SUPERVISOR)
         rm = person('E3', 'RM')
         DeptRole.objects.create(role=DeptRole.RM, department=dept, user=rm)
         for role in (DeptRole.HOD,):
@@ -328,7 +342,7 @@ class WhoCanSeeWhat(TestCase):
 class RaisingIsChecked(TestCase):
     def setUp(self):
         self.dept = Department.objects.get(code='QUA')
-        self.me = person('E1', 'Me')
+        self.me = person('E1', 'Me', level=Access.SUPERVISOR)
         for role in (DeptRole.RM, DeptRole.HOD):
             DeptRole.objects.create(role=role, department=self.dept, user=person(f'X{role}', role))
         DeptRole.objects.create(role=DeptRole.PLANT_HEAD, user=person('XP', 'PH'))
@@ -376,7 +390,7 @@ class TheOverview(TestCase):
     def setUp(self):
         from django.core.cache import cache
         cache.clear()
-        self.me = person('E1', 'Me')
+        self.me = person('E1', 'Me', level=Access.MANAGER)
 
     def test_it_reports_sanctioned_actual_and_the_gap(self):
         with mock.patch.object(roster, '_people_from_api',

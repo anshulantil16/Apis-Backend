@@ -1,30 +1,39 @@
 """Manpower Planning API.
 
-    GET   /api/manpowerplan/overview/            budget vs actual vs approved extras, per department
+    GET   /api/manpowerplan/me/                  my rights, my scope, my badges
+    GET   /api/manpowerplan/overview/            sanctioned vs actual vs approved extras
+    GET   /api/manpowerplan/departments/         the master, with its budget rows
+    GET   /api/manpowerplan/workforce/           one row per employee, with today's punch
+    GET   /api/manpowerplan/analytics/           turnaround, funnel, the biggest gaps
     GET   /api/manpowerplan/requisitions/        the requests this person may see
     POST  /api/manpowerplan/requisitions/        raise one
-    POST  /api/manpowerplan/requisitions/<id>/act/      approve or reject the rung I hold
-    POST  /api/manpowerplan/requisitions/<id>/withdraw/ the raiser takes it back
-    GET   /api/manpowerplan/departments/         the master, with its budget rows
-    GET/POST/DELETE /api/manpowerplan/roles/     who approves for whom (super admin)
-    GET   /api/manpowerplan/people/?search=      directory, for picking an approver
+    POST  /api/manpowerplan/requisitions/<id>/act/       approve or reject the rung I hold
+    POST  /api/manpowerplan/requisitions/<id>/withdraw/  the raiser takes it back
+    POST  /api/manpowerplan/requisitions/<id>/fill/      HR records who has joined
+    POST  /api/manpowerplan/budget/              change a signed budget row
+    GET/POST/DELETE /api/manpowerplan/roles/     who approves for whom
+    GET/POST/DELETE /api/manpowerplan/access/    what each person may do
+    GET   /api/manpowerplan/people/?search=      directory, for the pickers
+    GET   /api/manpowerplan/export/?what=        the figures as a CSV
 
-Every endpoint is behind `AppKey.MANPOWER_PLAN`. Who may *do* what is then a
-second question answered per request, never by the grant:
+**Every endpoint asks two questions and never one.** `require_app` says
+whether this person may open the tool at all; `rights.rights_for` says what
+they may do inside it and for which departments. A view that checked only the
+first would hand a supervisor the whole plant's attendance, which is exactly
+the thing the rights layer exists to prevent -- see `rights.py` for why a
+missing row fails closed.
 
-- **Anyone granted the tool may see the overview and raise a request for their
-  own department.** The budget is a plan, not a secret, and a supervisor who
-  cannot see the sanctioned number cannot tell whether they need to ask.
-- **Only the holder of the current rung may approve it** (`models.may_act`).
-  A super admin is deliberately excluded: approving headcount is a
-  line-management act and the intranet's administrator is not in that line.
-- **Only a super admin edits the masters** — the department list, the budget
-  and who holds which role. Those are the signed sheet and the org chart.
+**The scope narrows the data, not only the screen.** Rows a person may not
+see are filtered out of the queryset here; nothing is sent to the browser and
+hidden there, because a hidden row is still a row somebody can read off the
+network tab.
 """
+import csv
 import re
 
 from django.db import transaction
 from django.db.models import Q
+from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status as http
 from rest_framework.response import Response
@@ -33,12 +42,15 @@ from accounts.auth import PortalScopedAPIView, require_app
 from accounts.models import AppKey, PortalUser
 from accounts.moderation import log_activity
 
-from . import roster
-from .models import (FY, BudgetLine, Department, DeptRole, Requisition, RequisitionStep,
-                     approvers, may_act, next_number, settle, start)
+from . import rights as R
+from . import roster, workforce
+from .models import (FY, Access, BudgetLine, Department, DeptRole, Requisition,
+                     RequisitionStep, approvers, may_act, next_number, pending_for,
+                     settle, start)
 
 MAX_JUSTIFICATION = 2000
 MAX_DAYS = 366
+PAGE = 500
 
 
 def _err(msg, code=http.HTTP_400_BAD_REQUEST):
@@ -64,18 +76,70 @@ def _date(value):
         return None
 
 
+def _camel(snake):
+    head, *rest = snake.split('_')
+    return head + ''.join(w.title() for w in rest)
+
+
+class Scoped(PortalScopedAPIView):
+    """A view that resolves the grant and the rights together.
+
+    `self.open(request, R.VIEW_PLAN)` returns `(user, rights, None)` or
+    `(None, None, response)`. Having one helper means a new endpoint cannot
+    be written that checks the grant and forgets the right -- the two arrive
+    in the same line or not at all.
+    """
+
+    def open(self, request, right=None):
+        user, err = require_app(request, AppKey.MANPOWER_PLAN)
+        if err:
+            return None, None, err
+        rights = R.rights_for(user)
+        if right and not rights.may(right):
+            return None, None, _err(R.deny(right), http.HTTP_403_FORBIDDEN)
+        return user, rights, None
+
+
+# ---------------------------------------------------------------------------
+# Serialisers
+# ---------------------------------------------------------------------------
+
 def _step(s):
     return {'order': s.order, 'role': s.role, 'roleLabel': s.get_role_display(),
             'decision': s.decision, 'by': s.by_name, 'note': s.note,
             'at': s.decided_at.isoformat() if s.decided_at else None}
 
 
-def _requisition(r, viewer=None):
+def _waiting_hours(r):
+    """How long it has sat on the rung it is on. The number a plant head
+    actually asks for -- 'pending' alone does not say whether it is a day old
+    or five weeks old."""
+    if r.status != Requisition.PENDING:
+        return None
+    last = max([s.decided_at for s in r.steps.all() if s.decided_at] or [r.created_at])
+    return round((timezone.now() - last).total_seconds() / 3600.0, 1)
+
+
+def _may_fill(r, user, rights):
+    """Who records that people have joined: whoever holds the HR rung, or
+    anybody who may change the budget. Not the raiser -- a department saying
+    its own vacancy is filled is the one claim HR needs to own."""
+    if r.status != Requisition.APPROVED:
+        return False
+    if rights and rights.may(R.MANAGE_BUDGET):
+        return True
+    return any(u.pk == user.pk for u in approvers(DeptRole.HR))
+
+
+def _requisition(r, viewer=None, rights=None):
     out = {
         'id': r.pk, 'number': r.number,
         'department': r.department.name, 'departmentCode': r.department.code,
         'departmentId': r.department_id, 'subDept': r.sub_dept,
         'kind': r.kind, 'kindLabel': r.get_kind_display(), 'count': r.count,
+        'priority': r.priority, 'shift': r.shift,
+        'shiftLabel': dict(Requisition.SHIFTS).get(r.shift, ''),
+        'filled': r.filled, 'outstanding': max(r.count - r.filled, 0),
         'fromDate': r.from_date.isoformat(), 'toDate': r.to_date.isoformat(), 'days': r.days,
         'justification': r.justification,
         'raisedBy': r.raised_by_name, 'raisedById': r.raised_by_id,
@@ -84,63 +148,120 @@ def _requisition(r, viewer=None):
         'createdAt': r.created_at.isoformat(),
         'closedAt': r.closed_at.isoformat() if r.closed_at else None,
         'live': r.is_live(),
+        'waitingHours': _waiting_hours(r),
         'steps': [_step(s) for s in r.steps.all()],
     }
     if viewer:
         out['canAct'] = may_act(r, viewer) is not None
         out['canWithdraw'] = (r.raised_by_id == viewer.pk and r.status == Requisition.PENDING)
+        out['canFill'] = _may_fill(r, viewer, rights)
     return out
 
 
-class OverviewView(PortalScopedAPIView):
-    """Sanctioned, actual and approved-extra for every department."""
+# ---------------------------------------------------------------------------
+# Me
+# ---------------------------------------------------------------------------
+
+class MeView(Scoped):
+    """Everything the browser needs to draw the right screens for this person.
+
+    Fetched once when the tool opens. Without it the front end would have to
+    guess which tabs to show, and a guessed tab is a 403 the user reads as a
+    broken page.
+    """
 
     def get(self, request):
-        user, err = require_app(request, AppKey.MANPOWER_PLAN)
+        user, rights, err = self.open(request)
         if err:
             return err
-        today = timezone.localdate()
-        counts = roster.headcount(refresh=request.GET.get('refresh') == '1')
-        live = (Requisition.objects.filter(status=Requisition.APPROVED,
-                                           from_date__lte=today, to_date__gte=today)
-                .values_list('department_id', 'count'))
-        extra = {}
-        for dept_id, n in live:
-            extra[dept_id] = extra.get(dept_id, 0) + n
+        scope_names = []
+        if not rights.plant_wide() and rights.departments:
+            scope_names = list(Department.objects.filter(pk__in=rights.departments)
+                               .values_list('name', flat=True))
+        rungs = [{'role': r.role, 'roleLabel': r.get_role_display(),
+                  'department': r.department.name if r.department else 'Whole plant'}
+                 for r in DeptRole.objects.filter(user=user).select_related('department')]
+        return Response({
+            'me': _person(user),
+            'isSuperadmin': user.is_superadmin,
+            **rights.as_json(),
+            'scopeDepartments': sorted(scope_names),
+            'rungs': rungs,
+            'waitingOnMe': pending_for(user).count(),
+            'myOpen': Requisition.objects.filter(raised_by=user,
+                                                 status=Requisition.PENDING).count(),
+            'fy': FY,
+            'today': timezone.localdate().isoformat(),
+        })
 
-        rows, pending = [], {}
-        for dept_id, n in (Requisition.objects.filter(status=Requisition.PENDING)
-                           .values_list('department_id', 'count')):
-            pending[dept_id] = pending.get(dept_id, 0) + n
 
-        for d in Department.objects.filter(active=True).prefetch_related('budget_lines'):
-            lines = [b for b in d.budget_lines.all() if b.fy == FY]
-            if not lines and not extra.get(d.pk) and not pending.get(d.pk):
-                # A department with no budget row and nothing asked for is
-                # not news; the Departments screen still lists it.
-                continue
-            sanctioned = sum(b.sanctioned for b in lines)
-            approved_extra = extra.get(d.pk, 0)
-            actual = counts['byDepartment'].get(d.pk, 0)
-            rows.append({
-                'id': d.pk, 'code': d.code, 'name': d.name, 'inHrms': d.in_hrms,
-                'sanctioned': sanctioned,
-                'approvedExtra': approved_extra,
-                'effective': sanctioned + approved_extra,
-                'actual': actual,
-                # Positive = room to hire, negative = over the sanctioned
-                # number. Named for what it is, not "variance".
-                'vacancies': sanctioned + approved_extra - actual,
-                'pendingRequests': pending.get(d.pk, 0),
-                'subDepartments': [{
-                    'subDept': b.sub_dept, 'sanctioned': b.sanctioned,
-                    'onRollStaff': b.on_roll_staff, 'onRollWorker': b.on_roll_worker,
-                    'contractWorker': b.contract_worker, 'contractStaff': b.contract_staff,
-                    'upcomingStaff': b.upcoming_staff,
-                    'addsUp': b.adds_up, 'note': b.note,
-                } for b in sorted(lines, key=lambda x: (x.sr_no or 0))],
-            })
+# ---------------------------------------------------------------------------
+# The plan
+# ---------------------------------------------------------------------------
 
+def _overview_rows(rights, refresh=False):
+    today = timezone.localdate()
+    counts = roster.headcount(refresh=refresh)
+    extra, pending, filled = {}, {}, {}
+    live = (Requisition.objects.filter(status=Requisition.APPROVED,
+                                       from_date__lte=today, to_date__gte=today)
+            .values_list('department_id', 'count', 'filled'))
+    for dept_id, n, got in live:
+        extra[dept_id] = extra.get(dept_id, 0) + n
+        filled[dept_id] = filled.get(dept_id, 0) + got
+    for dept_id, n in (Requisition.objects.filter(status=Requisition.PENDING)
+                       .values_list('department_id', 'count')):
+        pending[dept_id] = pending.get(dept_id, 0) + n
+
+    rows = []
+    depts = rights.filter(Department.objects.filter(active=True), 'pk')
+    for d in depts.prefetch_related('budget_lines'):
+        lines = [b for b in d.budget_lines.all() if b.fy == FY]
+        if not lines and not extra.get(d.pk) and not pending.get(d.pk):
+            # A department with no budget row and nothing asked for is not
+            # news; the Departments screen still lists it.
+            continue
+        sanctioned = sum(b.sanctioned for b in lines)
+        approved_extra = extra.get(d.pk, 0)
+        actual = counts['byDepartment'].get(d.pk, 0)
+        rows.append({
+            'id': d.pk, 'code': d.code, 'name': d.name, 'inHrms': d.in_hrms,
+            'sanctioned': sanctioned,
+            'approvedExtra': approved_extra,
+            'effective': sanctioned + approved_extra,
+            'actual': actual,
+            # Positive = room to hire, negative = over the sanctioned number.
+            'vacancies': sanctioned + approved_extra - actual,
+            'pendingRequests': pending.get(d.pk, 0),
+            'joinedAgainstRequests': filled.get(d.pk, 0),
+            'fillRate': (round(100.0 * actual / (sanctioned + approved_extra))
+                         if sanctioned + approved_extra else None),
+            'onRoll': {
+                'staff': sum(b.on_roll_staff for b in lines),
+                'worker': sum(b.on_roll_worker for b in lines),
+                'contractWorker': sum(b.contract_worker for b in lines),
+                'contractStaff': sum(b.contract_staff for b in lines),
+                'upcomingStaff': sum(b.upcoming_staff for b in lines),
+            },
+            'subDepartments': [{
+                'id': b.pk, 'subDept': b.sub_dept, 'sanctioned': b.sanctioned,
+                'onRollStaff': b.on_roll_staff, 'onRollWorker': b.on_roll_worker,
+                'contractWorker': b.contract_worker, 'contractStaff': b.contract_staff,
+                'upcomingStaff': b.upcoming_staff,
+                'addsUp': b.adds_up, 'note': b.note,
+            } for b in sorted(lines, key=lambda x: (x.sr_no or 0))],
+        })
+    return rows, counts, today
+
+
+class OverviewView(Scoped):
+    """Sanctioned, actual and approved-extra for every department in scope."""
+
+    def get(self, request):
+        user, rights, err = self.open(request, R.VIEW_PLAN)
+        if err:
+            return err
+        rows, counts, today = _overview_rows(rights, request.GET.get('refresh') == '1')
         return Response({
             'fy': FY, 'today': today.isoformat(),
             'departments': rows,
@@ -149,27 +270,34 @@ class OverviewView(PortalScopedAPIView):
                 'approvedExtra': sum(r['approvedExtra'] for r in rows),
                 'actual': sum(r['actual'] for r in rows),
                 'vacancies': sum(r['vacancies'] for r in rows),
+                'pendingRequests': sum(r['pendingRequests'] for r in rows),
+                'departments': len(rows),
             },
             # Everything the actual column cannot account for, said out loud.
+            # Only on a plant-wide scope: the unmatched list is every other
+            # department's spelling, which is not a scoped person's business.
             'headcount': {
                 'source': counts['source'], 'partial': counts['partial'],
                 'total': counts['total'], 'matched': counts['matched'],
                 'noDepartment': counts['noDepartment'],
-                'unmatched': [{'department': t, 'people': n} for t, n in counts['unmatched']],
+                'unmatched': ([{'department': t, 'people': n} for t, n in counts['unmatched']]
+                              if rights.plant_wide() else []),
             },
-            'myPending': RequisitionsView._pending_count(user),
+            'myPending': pending_for(user).count(),
+            'scopeIsPlant': rights.plant_wide(),
         })
 
 
-class DepartmentsView(PortalScopedAPIView):
+class DepartmentsView(Scoped):
     """The master list, for the pickers and the Departments screen."""
 
     def get(self, request):
-        user, err = require_app(request, AppKey.MANPOWER_PLAN)
+        user, rights, err = self.open(request, R.VIEW_PLAN)
         if err:
             return err
         out = []
-        for d in Department.objects.prefetch_related('budget_lines', 'roles__user'):
+        for d in rights.filter(Department.objects.all(), 'pk').prefetch_related(
+                'budget_lines', 'roles__user'):
             lines = [b for b in d.budget_lines.all() if b.fy == FY]
             out.append({
                 'id': d.pk, 'code': d.code, 'name': d.name, 'roName': d.ro_name,
@@ -184,65 +312,279 @@ class DepartmentsView(PortalScopedAPIView):
             'departments': out,
             'plantHead': [_person(u) for u in approvers(DeptRole.PLANT_HEAD)],
             'hr': [_person(u) for u in approvers(DeptRole.HR)],
-            'canManage': user.is_superadmin,
+            'canManageLadder': rights.may(R.MANAGE_LADDER),
+            'canManageBudget': rights.may(R.MANAGE_BUDGET),
         })
 
 
-class RequisitionsView(PortalScopedAPIView):
+class BudgetView(Scoped):
+    """Change one signed budget row.
+
+    The sanctioned figure is the signed sheet, so every change is logged with
+    the old value beside the new one. It is a correction mechanism -- a
+    transcription caught in March -- and not the way extra people are granted;
+    that is what a requisition is for, and `effective_for` adds those on top
+    without touching this number.
+    """
+
+    COLUMNS = ['on_roll_staff', 'on_roll_worker', 'contract_worker',
+               'contract_staff', 'upcoming_staff', 'sanctioned']
+
+    def post(self, request):
+        user, rights, err = self.open(request, R.MANAGE_BUDGET)
+        if err:
+            return err
+        line = (BudgetLine.objects.filter(pk=request.data.get('id'))
+                .select_related('department').first())
+        if not line:
+            return _err('That budget row no longer exists.', http.HTTP_404_NOT_FOUND)
+        if not rights.sees(line.department_id):
+            return _err('That department is not in your scope.', http.HTTP_403_FORBIDDEN)
+        why = str(request.data.get('reason') or '').strip()
+        if len(why) < 5:
+            return _err('Say why the signed figure is being changed — it is a signed sheet.')
+
+        before = {c: getattr(line, c) for c in self.COLUMNS}
+        for c in self.COLUMNS:
+            if c in request.data or _camel(c) in request.data:
+                raw = request.data.get(c, request.data.get(_camel(c)))
+                try:
+                    value = int(raw)
+                except (TypeError, ValueError):
+                    return _err(f'{_camel(c)} must be a whole number.')
+                if value < 0:
+                    return _err('A headcount cannot be negative.')
+                setattr(line, c, value)
+        after = {c: getattr(line, c) for c in self.COLUMNS}
+        changed = {c: [before[c], after[c]] for c in self.COLUMNS if before[c] != after[c]}
+        if not changed:
+            return _err('Nothing was changed.')
+        if 'note' in request.data:
+            line.note = str(request.data.get('note') or '')[:300]
+        line.save()
+        log_activity(user, 'updated',
+                     summary=f'Manpower budget {line.department.code} / {line.sub_dept} changed',
+                     detail={'reason': why, 'changed': changed, 'fy': line.fy},
+                     object_type='manpower_budget', request=request)
+        return Response({'id': line.pk, 'changed': changed, 'addsUp': line.adds_up})
+
+
+# ---------------------------------------------------------------------------
+# The workforce
+# ---------------------------------------------------------------------------
+
+class WorkforceView(Scoped):
+    """One row per employee in scope, with today's punch where allowed.
+
+    Two rights, not one. `VIEW_PEOPLE` gets the roster -- name, department,
+    designation, shift. `VIEW_ATTENDANCE` adds the punch times, who is late
+    and who has not swiped in. A supervisor with only the first sees his
+    line's list; the punch columns are not in the payload at all, rather
+    than present and hidden by the browser.
+    """
+
+    def get(self, request):
+        user, rights, err = self.open(request, R.VIEW_PEOPLE)
+        if err:
+            return err
+        day = _date(request.GET.get('date')) or timezone.localdate()
+        if day > timezone.localdate():
+            return _err('That day has not happened yet.')
+        board = workforce.board(day, refresh=request.GET.get('refresh') == '1')
+        times = rights.may(R.VIEW_ATTENDANCE)
+
+        people = board['people']
+        if not rights.plant_wide():
+            allowed = rights.departments or set()
+            people = [p for p in people if p['departmentId'] in allowed]
+        search = str(request.GET.get('search') or '').strip().lower()
+        if search:
+            people = [p for p in people
+                      if search in p['name'].lower() or search in (p['code'] or '').lower()]
+        try:
+            want = int(request.GET.get('departmentId') or 0)
+        except (TypeError, ValueError):
+            want = 0
+        if want:
+            people = [p for p in people if p['departmentId'] == want]
+
+        # The summary is computed over exactly the rows going back, so the
+        # tiles always add up to the list underneath them.
+        summary = workforce.summarise(people, board['hasShiftColumn']) if times else None
+        return Response({
+            'date': board['date'],
+            'source': board['source'], 'partial': board['partial'],
+            'hasShiftColumn': board['hasShiftColumn'],
+            'canSeeTimes': times,
+            'people': [self._row(p, times) for p in people[:2000]],
+            'count': len(people),
+            'summary': summary,
+            'unmatched': ([{'department': t, 'people': n} for t, n in board['unmatched']]
+                          if rights.plant_wide() else []),
+        })
+
+    @staticmethod
+    def _row(p, times):
+        out = {'code': p['code'], 'name': p['name'],
+               'department': p['department'], 'departmentId': p['departmentId'],
+               'departmentCode': p['departmentCode'],
+               'designation': p['designation'], 'shift': p['shift'],
+               'category': p['category']}
+        if times:
+            out.update({'inTime': p['inTime'], 'outTime': p['outTime'],
+                        'shiftEnd': p['shiftEnd'], 'hours': p['hours'],
+                        'present': p['present'], 'late': p['late'],
+                        'lateAssumed': p['lateAssumed']})
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Analytics
+# ---------------------------------------------------------------------------
+
+class AnalyticsView(Scoped):
+    """How the plan and the ladder are actually behaving.
+
+    Three things, each of which somebody has asked a question about: where
+    the biggest gaps are, how long each rung takes to decide, and how many
+    requests end up approved. All of it over the departments in scope, so
+    the figures match the lists elsewhere on the screen.
+    """
+
+    def get(self, request):
+        user, rights, err = self.open(request, R.VIEW_ANALYTICS)
+        if err:
+            return err
+        rows, counts, today = _overview_rows(rights)
+        reqs = list(rights.filter(Requisition.objects.all())
+                    .select_related('department').prefetch_related('steps'))
+
+        funnel = {}
+        for r in reqs:
+            funnel[r.status] = funnel.get(r.status, 0) + 1
+
+        # Turnaround per rung: from the moment the request reached that rung
+        # to the moment it was decided. Measured from the step before it, not
+        # from when the request was raised, or the last rung would always
+        # look like the slow one.
+        per_role, decided = {}, []
+        for r in reqs:
+            arrived = r.created_at
+            for s in sorted(r.steps.all(), key=lambda s: s.order):
+                if not s.decided_at:
+                    continue
+                if s.decision in (RequisitionStep.APPROVED, RequisitionStep.REJECTED):
+                    hours = (s.decided_at - arrived).total_seconds() / 3600.0
+                    per_role.setdefault(s.role, []).append(max(hours, 0))
+                arrived = s.decided_at
+            if r.status in (Requisition.APPROVED, Requisition.REJECTED) and r.closed_at:
+                decided.append((r.closed_at - r.created_at).total_seconds() / 3600.0)
+
+        months = {}
+        for r in reqs:
+            m = timezone.localtime(r.created_at).strftime('%Y-%m')
+            bucket = months.setdefault(m, {'month': m, 'raised': 0, 'people': 0, 'approved': 0})
+            bucket['raised'] += 1
+            bucket['people'] += r.count
+            if r.status == Requisition.APPROVED:
+                bucket['approved'] += 1
+
+        stuck = sorted([r for r in reqs if r.status == Requisition.PENDING],
+                       key=lambda r: -(_waiting_hours(r) or 0))[:10]
+        short = sorted([r for r in rows if r['vacancies'] > 0],
+                       key=lambda r: -r['vacancies'])[:10]
+        over = sorted([r for r in rows if r['vacancies'] < 0],
+                      key=lambda r: r['vacancies'])[:10]
+
+        return Response({
+            'fy': FY, 'today': today.isoformat(),
+            'funnel': [{'status': v, 'label': l, 'count': funnel.get(v, 0)}
+                       for v, l in Requisition.STATUSES],
+            'turnaround': [
+                {'role': role, 'label': dict(DeptRole.ROLES)[role],
+                 'decisions': len(per_role.get(role, [])),
+                 'averageHours': (round(sum(per_role[role]) / len(per_role[role]), 1)
+                                  if per_role.get(role) else None)}
+                for role in Requisition.LADDER],
+            'endToEndHours': round(sum(decided) / len(decided), 1) if decided else None,
+            'byMonth': [months[m] for m in sorted(months)][-12:],
+            'stuck': [{'number': r.number, 'department': r.department.name,
+                       'stage': dict(DeptRole.ROLES).get(r.stage, ''),
+                       'count': r.count, 'hours': _waiting_hours(r)} for r in stuck],
+            'shortest': [{'code': r['code'], 'name': r['name'], 'gap': r['vacancies'],
+                          'sanctioned': r['sanctioned'], 'actual': r['actual']} for r in short],
+            'over': [{'code': r['code'], 'name': r['name'], 'gap': r['vacancies'],
+                      'sanctioned': r['sanctioned'], 'actual': r['actual']} for r in over],
+            'peopleAsked': sum(r.count for r in reqs),
+            'peopleApproved': sum(r.count for r in reqs if r.status == Requisition.APPROVED),
+            'peopleJoined': sum(r.filled for r in reqs),
+            'headcountPartial': counts['partial'],
+        })
+
+
+# ---------------------------------------------------------------------------
+# Requisitions
+# ---------------------------------------------------------------------------
+
+class RequisitionsView(Scoped):
     """List what this person may see; raise a new request."""
 
     @staticmethod
-    def _pending_count(user):
-        from .models import pending_for
-        return pending_for(user).count()
+    def _visible(user, rights):
+        """In-scope departments, plus anything of their own, plus anything
+        waiting on a rung they hold.
 
-    @staticmethod
-    def _visible(user):
-        """Mine, my department's, and anything waiting on a rung I hold.
-
-        A super admin sees everything: they cannot approve, but somebody has
-        to be able to answer "where has this got stuck".
+        The last two are additions and not exceptions: a person who moved
+        department still raised the request, and a plant-wide approver is
+        sent requests from departments that were never in their scope.
         """
         qs = Requisition.objects.select_related('department').prefetch_related('steps')
-        if user.is_superadmin:
+        if rights.plant_wide():
             return qs
-        from .models import pending_for
-        mine = Q(raised_by=user)
-        roles = DeptRole.objects.filter(user=user).values_list('department_id', flat=True)
-        depts = [d for d in roles if d]
-        if depts:
-            mine |= Q(department_id__in=depts)
-        mine |= Q(pk__in=pending_for(user).values_list('pk', flat=True))
+        mine = Q(raised_by=user) | Q(pk__in=pending_for(user).values_list('pk', flat=True))
+        if rights.departments:
+            mine |= Q(department_id__in=sorted(rights.departments))
         return qs.filter(mine).distinct()
 
     def get(self, request):
-        user, err = require_app(request, AppKey.MANPOWER_PLAN)
+        user, rights, err = self.open(request, R.VIEW_PLAN)
         if err:
             return err
-        rows = self._visible(user)
+        rows = self._visible(user, rights)
         state = request.GET.get('status') or ''
         if state in dict(Requisition.STATUSES):
             rows = rows.filter(status=state)
         if request.GET.get('mine') == '1':
             rows = rows.filter(raised_by=user)
         if request.GET.get('waitingOnMe') == '1':
-            from .models import pending_for
             rows = rows.filter(pk__in=pending_for(user).values_list('pk', flat=True))
+        try:
+            want = int(request.GET.get('departmentId') or 0)
+        except (TypeError, ValueError):
+            want = 0
+        if want:
+            rows = rows.filter(department_id=want)
         return Response({
-            'requisitions': [_requisition(r, user) for r in rows[:500]],
-            'myPending': self._pending_count(user),
+            'requisitions': [_requisition(r, user, rights) for r in rows[:PAGE]],
+            'myPending': pending_for(user).count(),
+            'canRaise': rights.may(R.RAISE),
             'kinds': [{'value': v, 'label': l} for v, l in Requisition.KINDS],
+            'shifts': [{'value': v, 'label': l} for v, l in Requisition.SHIFTS],
+            'priorities': [{'value': v, 'label': l} for v, l in Requisition.PRIORITIES],
             'ladder': [{'role': r, 'label': dict(DeptRole.ROLES)[r]} for r in Requisition.LADDER],
         })
 
     def post(self, request):
-        user, err = require_app(request, AppKey.MANPOWER_PLAN)
+        user, rights, err = self.open(request, R.RAISE)
         if err:
             return err
         data = request.data
         dept = Department.objects.filter(pk=data.get('departmentId'), active=True).first()
         if not dept:
             return _err('Pick a department.')
+        if not rights.sees(dept.pk):
+            return _err('You can only raise a request for a department in your scope.',
+                        http.HTTP_403_FORBIDDEN)
         try:
             count = int(data.get('count') or 0)
         except (TypeError, ValueError):
@@ -259,13 +601,16 @@ class RequisitionsView(PortalScopedAPIView):
         why = str(data.get('justification') or '').strip()
         if len(why) < 10:
             return _err('Say why the extra people are needed — a line at least.')
-        kind = data.get('kind') if data.get('kind') in dict(Requisition.KINDS) else Requisition.ADDITIONAL
+        kind = (data.get('kind') if data.get('kind') in dict(Requisition.KINDS)
+                else Requisition.ADDITIONAL)
+        shift = data.get('shift') if data.get('shift') in dict(Requisition.SHIFTS) else 'any'
+        priority = (data.get('priority') if data.get('priority') in dict(Requisition.PRIORITIES)
+                    else Requisition.NORMAL)
 
         # A request nobody can approve is worse than a refused one: it sits
         # on the list looking live. Say so at the moment it would be raised.
         empty = [dict(DeptRole.ROLES)[role] for role in Requisition.LADDER
-                 if not approvers(role, dept)
-                 and not (user and any(u.pk == user.pk for u in approvers(role, dept)))]
+                 if not approvers(role, dept)]
         if empty:
             return _err('Nobody is set up to approve this yet — ' + ', '.join(empty)
                         + ' for ' + dept.name
@@ -275,23 +620,26 @@ class RequisitionsView(PortalScopedAPIView):
             req = Requisition.objects.create(
                 number=next_number(), department=dept,
                 sub_dept=str(data.get('subDept') or '').strip()[:120],
-                kind=kind, count=count, from_date=start_date, to_date=end_date,
+                kind=kind, count=count, shift=shift, priority=priority,
+                from_date=start_date, to_date=end_date,
                 justification=why[:MAX_JUSTIFICATION],
                 raised_by=user, raised_by_name=user.name)
             start(req, user)
-        log_activity(user, 'created', summary=f'Manpower request {req.number}: {count} for {dept.name}',
+        log_activity(user, 'created',
+                     summary=f'Manpower request {req.number}: {count} for {dept.name}',
                      detail={'number': req.number, 'department': dept.code, 'count': count,
-                             'from': start_date.isoformat(), 'to': end_date.isoformat()},
+                             'from': start_date.isoformat(), 'to': end_date.isoformat(),
+                             'shift': shift, 'priority': priority},
                      object_type='manpower_requisition', request=request)
         req.refresh_from_db()
-        return Response(_requisition(req, user), status=http.HTTP_201_CREATED)
+        return Response(_requisition(req, user, rights), status=http.HTTP_201_CREATED)
 
 
-class RequisitionActView(PortalScopedAPIView):
+class RequisitionActView(Scoped):
     """Approve or reject the rung this person holds."""
 
     def post(self, request, pk):
-        user, err = require_app(request, AppKey.MANPOWER_PLAN)
+        user, rights, err = self.open(request)
         if err:
             return err
         req = Requisition.objects.filter(pk=pk).select_related('department').first()
@@ -318,14 +666,14 @@ class RequisitionActView(PortalScopedAPIView):
                      detail={'number': req.number, 'role': step.role, 'decision': decision,
                              'status': req.status}, object_type='manpower_requisition',
                      request=request)
-        return Response(_requisition(req, user))
+        return Response(_requisition(req, user, rights))
 
 
-class RequisitionWithdrawView(PortalScopedAPIView):
+class RequisitionWithdrawView(Scoped):
     """The person who raised it takes it back."""
 
     def post(self, request, pk):
-        user, err = require_app(request, AppKey.MANPOWER_PLAN)
+        user, rights, err = self.open(request)
         if err:
             return err
         req = Requisition.objects.filter(pk=pk).select_related('department').first()
@@ -341,26 +689,56 @@ class RequisitionWithdrawView(PortalScopedAPIView):
         log_activity(user, 'updated', summary=f'Manpower request {req.number} withdrawn',
                      detail={'number': req.number}, object_type='manpower_requisition',
                      request=request)
-        return Response(_requisition(req, user))
+        return Response(_requisition(req, user, rights))
 
 
-class RolesView(PortalScopedAPIView):
-    """Who approves for whom. Super admin only — this is the approval ladder."""
+class RequisitionFillView(Scoped):
+    """HR records how many of the approved people have actually joined.
 
-    def _guard(self, request):
-        user, err = require_app(request, AppKey.MANPOWER_PLAN)
-        if err:
-            return None, err
-        if not user.is_superadmin:
-            return None, _err('Only an administrator can set the approvers.',
-                              http.HTTP_403_FORBIDDEN)
-        return user, None
+    Capped at the approved count: an approval for four people cannot be used
+    to put five on the roll, which is the whole reason the sanctioned figure
+    is worth keeping.
+    """
 
-    def get(self, request):
-        user, err = require_app(request, AppKey.MANPOWER_PLAN)
+    def post(self, request, pk):
+        user, rights, err = self.open(request)
         if err:
             return err
-        return Response({'roles': self._list(), 'canManage': user.is_superadmin,
+        req = Requisition.objects.filter(pk=pk).select_related('department').first()
+        if not req:
+            return _err('That request no longer exists.', http.HTTP_404_NOT_FOUND)
+        if not _may_fill(req, user, rights):
+            return _err('Only HR records who has joined against an approved request.',
+                        http.HTTP_403_FORBIDDEN)
+        try:
+            filled = int(request.data.get('filled'))
+        except (TypeError, ValueError):
+            return _err('How many have joined?')
+        if filled < 0:
+            return _err('How many have joined?')
+        if filled > req.count:
+            return _err(f'{req.number} was approved for {req.count}. '
+                        f'Raise another request rather than recording more than that.')
+        was, req.filled = req.filled, filled
+        req.save(update_fields=['filled', 'updated_at'])
+        log_activity(user, 'updated', summary=f'Manpower request {req.number}: {filled} joined',
+                     detail={'number': req.number, 'was': was, 'now': filled},
+                     object_type='manpower_requisition', request=request)
+        return Response(_requisition(req, user, rights))
+
+
+# ---------------------------------------------------------------------------
+# The masters
+# ---------------------------------------------------------------------------
+
+class RolesView(Scoped):
+    """Who approves for whom. The approval ladder itself."""
+
+    def get(self, request):
+        user, rights, err = self.open(request)
+        if err:
+            return err
+        return Response({'roles': self._list(), 'canManage': rights.may(R.MANAGE_LADDER),
                          'roleChoices': [{'value': v, 'label': l} for v, l in DeptRole.ROLES],
                          'plantWide': list(DeptRole.PLANT_WIDE)})
 
@@ -373,7 +751,7 @@ class RolesView(PortalScopedAPIView):
                 for r in DeptRole.objects.select_related('user', 'department')]
 
     def post(self, request):
-        user, err = self._guard(request)
+        user, rights, err = self.open(request, R.MANAGE_LADDER)
         if err:
             return err
         role = request.data.get('role')
@@ -403,10 +781,11 @@ class RolesView(PortalScopedAPIView):
                          summary=f'Manpower approver: {who.name} as {row.get_role_display()}'
                                  + (f' for {dept.name}' if dept else ''),
                          object_type='manpower_role', request=request)
-        return Response({'roles': self._list()}, status=http.HTTP_201_CREATED if made else http.HTTP_200_OK)
+        return Response({'roles': self._list()},
+                        status=http.HTTP_201_CREATED if made else http.HTTP_200_OK)
 
     def delete(self, request):
-        user, err = self._guard(request)
+        user, rights, err = self.open(request, R.MANAGE_LADDER)
         if err:
             return err
         row = DeptRole.objects.filter(pk=request.data.get('id')).select_related('user').first()
@@ -428,15 +807,124 @@ class RolesView(PortalScopedAPIView):
         return Response({'roles': self._list()})
 
 
-class PeopleView(PortalScopedAPIView):
-    """The directory, for picking an approver. Super admin only — it is the
-    only screen that needs it, and a people search is not part of this tool."""
+class AccessView(Scoped):
+    """What each person may do inside the tool.
+
+    Only an administrator reaches the write side. The read side is open to
+    anybody with the tool, deliberately: a supervisor who can see that he is
+    a Supervisor over Production stops asking IT why a tab is missing.
+    """
 
     def get(self, request):
-        user, err = require_app(request, AppKey.MANPOWER_PLAN)
+        user, rights, err = self.open(request)
         if err:
             return err
-        if not user.is_superadmin:
+        mine = rights.may(R.MANAGE_ACCESS)
+        return Response({
+            'canManage': mine,
+            'levels': [{'value': v, 'label': l,
+                        'rights': sorted(R.LEVEL_RIGHTS.get(v, set()))}
+                       for v, l in Access.LEVELS],
+            'scopes': [{'value': v, 'label': l} for v, l in Access.SCOPES],
+            'allRights': [{'value': r, 'label': R.LABELS[r]} for r in R.ALL_RIGHTS],
+            'rows': self._list() if mine else [],
+            'defaults': {'level': R.DEFAULT_LEVEL, 'scope': R.DEFAULT_SCOPE,
+                         'rights': sorted(R.LEVEL_RIGHTS[R.DEFAULT_LEVEL])},
+            'me': rights.as_json(),
+        })
+
+    @staticmethod
+    def _list():
+        out = []
+        for a in Access.objects.select_related('user').prefetch_related('departments'):
+            effective = R.rights_for(a.user)
+            out.append({
+                'id': a.pk, 'user': _person(a.user),
+                'level': a.level, 'levelLabel': a.get_level_display(),
+                'scope': a.scope, 'scopeLabel': a.get_scope_display(),
+                'departments': [{'id': d.pk, 'name': d.name} for d in a.departments.all()],
+                'overrides': a.overrides or {},
+                'note': a.note, 'updatedBy': a.updated_by,
+                'updatedAt': a.updated_at.isoformat(),
+                # What the row actually works out to, ladder rungs included.
+                'effectiveRights': sorted(effective.granted),
+                'effectivePlantWide': effective.plant_wide(),
+            })
+        return out
+
+    def post(self, request):
+        user, rights, err = self.open(request, R.MANAGE_ACCESS)
+        if err:
+            return err
+        who = PortalUser.objects.filter(pk=request.data.get('userId'), is_active=True).first()
+        if not who:
+            return _err('Pick somebody from the directory.')
+        level = request.data.get('level')
+        if level not in dict(Access.LEVELS):
+            return _err('Pick a level.')
+        scope = request.data.get('scope')
+        if scope not in dict(Access.SCOPES):
+            return _err('Pick how much of the plant they see.')
+        if who.pk == user.pk and level != Access.ADMIN:
+            # Demoting yourself out of MANAGE_ACCESS locks the screen you are
+            # standing on. Super admins keep their rights whatever this row
+            # says, so this only ever bites a delegated administrator.
+            return _err('You cannot take your own administrator level away here. '
+                        'Ask another administrator to do it.')
+        overrides = request.data.get('overrides') or {}
+        if not isinstance(overrides, dict):
+            return _err('Overrides must be a set of rights.')
+        clean = {k: bool(v) for k, v in overrides.items() if k in R.ALL_RIGHTS}
+
+        with transaction.atomic():
+            row, made = Access.objects.update_or_create(
+                user=who,
+                defaults={'level': level, 'scope': scope, 'overrides': clean,
+                          'note': str(request.data.get('note') or '')[:300],
+                          'updated_by': user.name})
+            if scope == Access.LISTED:
+                ids = request.data.get('departmentIds') or []
+                row.departments.set(Department.objects.filter(pk__in=ids))
+            else:
+                row.departments.clear()
+            if not who.can_open(AppKey.MANPOWER_PLAN):
+                # Rights without the tool itself is a row nobody can use.
+                who.app_access = [*(who.app_access or []), AppKey.MANPOWER_PLAN]
+                who.save(update_fields=['app_access'])
+        log_activity(user, 'created' if made else 'updated', who,
+                     summary=f'Manpower Planning access for {who.name}: '
+                             f'{row.get_level_display()} / {row.get_scope_display()}',
+                     detail={'level': level, 'scope': scope, 'overrides': clean},
+                     object_type='manpower_access', request=request)
+        return Response({'rows': self._list()},
+                        status=http.HTTP_201_CREATED if made else http.HTTP_200_OK)
+
+    def delete(self, request):
+        user, rights, err = self.open(request, R.MANAGE_ACCESS)
+        if err:
+            return err
+        row = Access.objects.filter(pk=request.data.get('id')).select_related('user').first()
+        if not row:
+            return Response({'rows': self._list()})
+        if row.user_id == user.pk:
+            return _err('You cannot remove your own access row.')
+        name = row.user.name
+        row.delete()
+        log_activity(user, 'deleted',
+                     summary=f'Manpower Planning access removed for {name} '
+                             f'(back to viewer of their own department)',
+                     object_type='manpower_access', request=request)
+        return Response({'rows': self._list()})
+
+
+class PeopleView(Scoped):
+    """The directory, for the approver and access pickers."""
+
+    def get(self, request):
+        user, rights, err = self.open(request)
+        if err:
+            return err
+        if not (rights.may(R.MANAGE_LADDER) or rights.may(R.MANAGE_ACCESS)):
             return _err('Only an administrator can set the approvers.', http.HTTP_403_FORBIDDEN)
         search = str(request.GET.get('search') or '').strip()
         rows = PortalUser.objects.filter(is_active=True)
@@ -444,3 +932,47 @@ class PeopleView(PortalScopedAPIView):
             rows = rows.filter(Q(name__icontains=search) | Q(employee_code__icontains=search)
                                | Q(department__icontains=search))
         return Response([_person(u) for u in rows.order_by('name')[:50]])
+
+
+class ExportView(Scoped):
+    """The figures as a CSV, over the departments in scope.
+
+    Scoped like every other read, so an export is never the way round the
+    rights -- the commonest hole in a tool that has a download button.
+    """
+
+    def get(self, request):
+        user, rights, err = self.open(request, R.EXPORT)
+        if err:
+            return err
+        what = request.GET.get('what') or 'plan'
+        today = timezone.localdate()
+        response = HttpResponse(content_type='text/csv')
+        name = f'manpower-{what}-{today.isoformat()}.csv'
+        response['Content-Disposition'] = f'attachment; filename="{name}"'
+        writer = csv.writer(response)
+
+        if what == 'requests':
+            writer.writerow(['Number', 'Department', 'Sub-department', 'Kind', 'People',
+                             'Shift', 'From', 'To', 'Status', 'Waiting on', 'Joined',
+                             'Raised by', 'Raised on', 'Justification'])
+            for r in RequisitionsView._visible(user, rights).order_by('number'):
+                writer.writerow([r.number, r.department.name, r.sub_dept, r.get_kind_display(),
+                                 r.count, r.get_shift_display(), r.from_date, r.to_date,
+                                 r.get_status_display(), dict(DeptRole.ROLES).get(r.stage, ''),
+                                 r.filled, r.raised_by_name,
+                                 r.created_at.date(), r.justification])
+        else:
+            rows, _counts, _today = _overview_rows(rights)
+            writer.writerow(['Code', 'Department', 'Sub-department', 'On-roll staff',
+                             'On-roll worker', 'Contract worker', 'Contract staff',
+                             'Upcoming staff', 'Sanctioned'])
+            for row in rows:
+                for sub in row['subDepartments']:
+                    writer.writerow([row['code'], row['name'], sub['subDept'],
+                                     sub['onRollStaff'], sub['onRollWorker'],
+                                     sub['contractWorker'], sub['contractStaff'],
+                                     sub['upcomingStaff'], sub['sanctioned']])
+        log_activity(user, 'viewed', summary=f'Manpower Planning export ({what})',
+                     object_type='manpower_export', request=request)
+        return response

@@ -1372,3 +1372,88 @@ popup. Three rules:
 - **The directory fallback is marked `partial`.** Most of the 271 contract
   workers have no intranet account, so a directory-sourced actual is not a
   smaller number, it is a different question — the page says so.
+
+### Two questions, never one: the grant, then the rights (`manpowerplan/rights.py`)
+
+`AppKey.MANPOWER_PLAN` answers whether somebody may **open** the tool.
+`rights.rights_for(user)` answers what they may **do** inside it and **for which
+departments**. Every view asks both, in that order, through one helper
+(`views.Scoped.open(request, right)`) — so a new endpoint cannot be written that
+checks the grant and forgets the right; the two arrive in the same line or not
+at all.
+
+**A missing row fails closed.** Somebody with the tool and no `Access` row is a
+VIEWER over their own department — they read the plan and nothing else. Not "no
+access" (a person who was granted the tool is meant to use it) and emphatically
+not "whatever the last admin assumed". That closed default is what makes
+forgetting a row harmless, and it is what every person looks like on the day the
+tool is granted. **Deploying this does not widen anybody**, which is also why
+nobody can raise a request until somebody is made a Supervisor.
+
+The nine rights are named once in `rights.py` and the strings go to the browser,
+which draws screens from them: `view_plan`, `raise_request`, `view_people`,
+`view_attendance`, `view_analytics`, `manage_budget`, `manage_ladder`,
+`manage_access`, `export`. Six presets (`Access.LEVELS`) map onto them;
+`Access.overrides` is a per-person exception dict.
+
+- **Only the level is stored, not a flat list of rights.** Changing what
+  "Manager" means then reaches everybody who is one, instead of leaving a
+  hundred stale copies behind.
+- **An override can never grant `manage_access` or `manage_ladder`.**
+  `rights_for` strips both from anybody below ADMIN whatever the dict says — a
+  stale override must not be a second way to mint an administrator.
+- **Being named on the ladder is a floor, not a level.** Anybody with a
+  `DeptRole` row gets the Supervisor rights unioned in and their departments
+  added to scope; a plant-wide rung (Plant Head, HR) makes the scope the whole
+  plant. A request is about to land on their desk and an approver who cannot
+  open the plan cannot judge it. It only ever adds.
+- **A super admin gets every right and still cannot approve.** `may_act()`
+  excludes them on purpose. Both halves are needed: an administrator who cannot
+  see is useless, one who can sign for a plant head is a hole in the chain.
+- `scope=OWN` is matched from the text on the person's own HRMS record by the
+  same `key()` the headcount uses. **No match is no department** — never the
+  whole plant and never the first row in the list.
+
+**The scope narrows the queryset, not the screen.** `Rights.filter(qs)` is
+applied in the view; rows a person may not see never reach the browser. The
+**summary figures are computed over exactly the rows going back**, so a
+supervisor cannot read a plant-wide total off a scoped list — and the CSV
+export goes through the same `Rights.filter`, because a download button is the
+commonest way round a permission layer.
+
+### The workforce board (`manpowerplan/workforce.py`)
+
+One row per employee with today's punch, from the same feed as `roster.py` but
+cached shorter (a headcount changes when somebody joins; a punch changes all
+morning). **Two rights, not one:** `view_people` gets the roster,
+`view_attendance` adds the punch times — and where it is missing the time
+fields are **absent from the payload**, not blanked, because `?? ''` in a
+browser turns "you may not see this" into "they did not swipe", which is an
+accusation about a named colleague.
+
+- **Nothing is guessed from a time.** The feed either carries a shift column or
+  it does not; where it does not the shift reads "not in the feed". Lateness is
+  measured against the 09:30 general-shift start, so it is reported only for
+  people the feed says are on general shift — or for everybody when there is no
+  shift column, and then it is marked `lateAssumed` and the screen says so. A
+  21:50 punch on C shift is never called late.
+- Unmatched departments are kept with `departmentId: None` and counted, exactly
+  as in `roster.py`.
+- The directory fallback has no times at all, so `present` is `None` rather
+  than `False` and the whole answer is marked `partial`. Everybody reading as
+  absent would be the worse failure.
+
+### What moves after an approval, and what never moves
+
+`Requisition.filled` is the only number in this app that changes after
+approval — HR's record of how many of the approved people actually joined,
+capped at `count` and refused to the raiser (a department declaring its own
+vacancy filled is the one claim HR needs to own). Without it an approved
+request looks identical on the day it is signed and six weeks later when
+nobody has been hired.
+
+`BudgetView` can correct a signed row, and **it is a correction mechanism, not
+how extra people are granted** — it demands a reason, logs the old value beside
+the new one, and leaves `adds_up` false rather than tidying a row that no longer
+reconciles. `Requisition.priority` and `shift` are new and carry the paper
+slip's own two questions.

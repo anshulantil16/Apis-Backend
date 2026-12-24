@@ -170,11 +170,27 @@ class Requisition(models.Model):
     # finished; `LADDER` is the only place the order is written down.
     LADDER = [DeptRole.RM, DeptRole.HOD, DeptRole.PLANT_HEAD, DeptRole.HR]
 
+    NORMAL, URGENT = 'normal', 'urgent'
+    PRIORITIES = [(NORMAL, 'Normal'), (URGENT, 'Urgent')]
+
+    # The shift the people are wanted on, exactly as the paper slip asks it.
+    # 'any' is a real answer and the default: most requests are for a head,
+    # not for a head on B shift, and forcing a choice would get a guess.
+    SHIFTS = [('any', 'Any shift'), ('general', 'General'),
+              ('a', 'A shift'), ('b', 'B shift'), ('c', 'C shift')]
+
     number = models.CharField(max_length=24, unique=True)
     department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name='requisitions')
     sub_dept = models.CharField(max_length=120, blank=True)
     kind = models.CharField(max_length=12, choices=KINDS, default=ADDITIONAL)
     count = models.PositiveIntegerField()
+    priority = models.CharField(max_length=8, choices=PRIORITIES, default=NORMAL)
+    shift = models.CharField(max_length=8, choices=SHIFTS, default='any')
+    # How many of the approved people have actually joined. HR's column, and
+    # the only number in this app that moves after approval -- without it an
+    # approved request looks the same on the day it is signed and six weeks
+    # later when nobody has been hired.
+    filled = models.PositiveIntegerField(default=0)
     from_date = models.DateField()
     to_date = models.DateField()
     justification = models.TextField()
@@ -330,3 +346,61 @@ def pending_for(user):
 __all__ = ['FY', 'Department', 'BudgetLine', 'DeptRole', 'Requisition', 'RequisitionStep',
            'approvers', 'effective_for', 'key', 'may_act', 'next_number', 'pending_for',
            'settle', 'start', 'date']
+
+
+# ---------------------------------------------------------------------------
+# Who may do what inside the tool
+# ---------------------------------------------------------------------------
+
+class Access(models.Model):
+    """One person's rights inside Manpower Planning.
+
+    The portal's `AppKey` grant answers *whether* somebody can open the tool.
+    It cannot answer what they may do once inside, and in a plant those are
+    very different questions: a shift supervisor raises requests and looks at
+    his own line's punches, a plant head reads every department, and only a
+    couple of people touch the signed budget. One grant for all of that would
+    mean either nobody can work or everybody can edit the budget.
+
+    So: **a row here is the only thing that widens anybody.** Somebody with
+    the tool granted and no row is a VIEWER over their own department -- they
+    can read the plan and nothing else. That is deliberate; a missing row
+    must fail closed, because rows get forgotten and grants get copied.
+
+    `level` is the preset, `overrides` is the exception. Presets are what an
+    administrator actually thinks in ("make her a manager"), and the override
+    dict is for the one person who is a viewer everywhere but must also see
+    attendance. Storing only the overrides, rather than a flat list of
+    rights, means a change to what "manager" means reaches everybody who is
+    one, instead of leaving a hundred stale copies behind.
+    """
+    VIEWER, SUPERVISOR, MANAGER, HEAD, HR_LEVEL, ADMIN = (
+        'viewer', 'supervisor', 'manager', 'head', 'hr', 'admin')
+    LEVELS = [(VIEWER, 'Viewer'), (SUPERVISOR, 'Supervisor'), (MANAGER, 'Manager'),
+              (HEAD, 'Department Head'), (HR_LEVEL, 'HR'), (ADMIN, 'Administrator')]
+
+    OWN, LISTED, PLANT = 'own', 'listed', 'plant'
+    SCOPES = [(OWN, 'Their own department'), (LISTED, 'Named departments'),
+              (PLANT, 'The whole plant')]
+
+    user = models.OneToOneField('accounts.PortalUser', on_delete=models.CASCADE,
+                                related_name='manpower_access')
+    level = models.CharField(max_length=12, choices=LEVELS, default=VIEWER)
+    scope = models.CharField(max_length=8, choices=SCOPES, default=OWN)
+    departments = models.ManyToManyField(Department, blank=True, related_name='access_rows')
+    # {right: True/False}. A right absent here follows the level.
+    overrides = models.JSONField(default=dict, blank=True)
+    note = models.CharField(max_length=300, blank=True)
+    updated_by = models.CharField(max_length=200, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['user__name']
+        verbose_name_plural = 'access rows'
+
+    def __str__(self):
+        return f'{self.user.name}: {self.get_level_display()} / {self.get_scope_display()}'
+
+
+__all__ += ['Access']
