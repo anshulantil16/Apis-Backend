@@ -556,6 +556,30 @@ class NpdResetView(PortalScopedAPIView):
         return Response({'removed': {'products': products, 'updates': updates}})
 
 
+def mail_preview(request):
+    """GET /api/npd/mail-preview/[?id=<update id>][&format=text] -- the HOD mail
+    as it would be sent, for the latest update (or the one named). Only where
+    DEBUG is on (a developer's machine): 404 on QA and Live, so no product
+    data is ever served here without a sign-in."""
+    from django.conf import settings as dj
+    from django.http import Http404, HttpResponse
+    if not dj.DEBUG:
+        raise Http404
+    qs = NpdUpdate.objects.select_related('product', 'by').order_by('-id')
+    u = qs.filter(pk=request.GET.get('id')).first() if request.GET.get('id') else qs.first()
+    if u is None:
+        # Nothing written yet: show it with a made-up update.
+        prod = NpdProduct(sr=1, product='Honey 500g (sample)', brand='Apis', category='Honey', version='V2')
+        u = NpdUpdate(product=prod, kind='progress', phase=4, status='Shelf-life study', completed_stage=True,
+                      note='Shelf-life study done at 40 C for 90 days.\nNo change in colour or taste.',
+                      on_date=timezone.localdate())
+    who = u.by_name or (u.by.name if u.by_id else '') or 'Someone'
+    subject, text, html = notify.build(u.product, u, who, 'NPD HOD')
+    if request.GET.get('format') == 'text':
+        return HttpResponse(f'Subject: {subject}\n\n{text}', content_type='text/plain; charset=utf-8')
+    return HttpResponse(html.replace('<body ', f'<body data-subject="{subject}" ', 1))
+
+
 class NpdEmployeesView(PortalScopedAPIView):
     """Every employee, from the punch-in API, for the Rights picker. HOD or super admin.
 

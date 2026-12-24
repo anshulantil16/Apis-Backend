@@ -210,6 +210,24 @@ class NpdHodMail(NpdTracker):
         self.assertEqual([m.to for m in mail.outbox], [['h@apisindia.com']])
         self.assertIn('Recipe locked', mail.outbox[0].body)
 
+    def test_the_mail_is_html_with_the_stage_beside_the_note(self):
+        self.client.post(f'{BASE}/products/{self.p.id}/stages/4/', {'note': 'Shelf <life> ok', 'progress': True},
+                         content_type='application/json', **self._auth(self.owner))
+        m = mail.outbox[0]
+        html, kind = m.alternatives[0]
+        self.assertEqual(kind, 'text/html')
+        self.assertIn('Stage 5: Lab Trial', html)
+        self.assertIn('Shelf &lt;life&gt; ok', html)            # escaped
+        self.assertIn('== Stage 5: Lab Trial ==', m.body)       # plain-text copy too
+
+    def test_mail_preview_only_where_debug_is_on(self):
+        with override_settings(DEBUG=False):
+            self.assertEqual(self.client.get(f'{BASE}/mail-preview/').status_code, 404)
+        with override_settings(DEBUG=True):
+            r = self.client.get(f'{BASE}/mail-preview/')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(b'NPD Master Tracker', r.content)
+
     def test_the_mail_comes_from_the_fun_club_account_only(self):
         self._update(self.owner, note='hi')
         self.assertEqual(mail.outbox[0].from_email, 'apisfunclub@gmail.com')
