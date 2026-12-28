@@ -31,7 +31,7 @@ network tab.
 import csv
 import re
 
-from django.db import transaction
+from django.db import models, transaction
 from django.db.models import Q
 from django.http import HttpResponse
 from django.utils import timezone
@@ -42,7 +42,7 @@ from accounts.auth import PortalScopedAPIView, require_app
 from accounts.models import AppKey, PortalUser
 from accounts.moderation import log_activity
 
-from . import rights as R
+from . import movement, notify, rights as R
 from . import roster, workforce
 from .models import (FY, Access, BudgetLine, Department, DeptRole, Requisition,
                      RequisitionStep, approvers, may_act, next_number, pending_for,
@@ -131,6 +131,30 @@ def _may_fill(r, user, rights):
     return any(u.pk == user.pk for u in approvers(DeptRole.HR))
 
 
+REMIND_COOLDOWN_HOURS = 12
+
+
+def _may_remind(r, user, rights):
+    """Who may nudge the rung holding a request: the person who raised it,
+    and anybody who can see the whole plant's requests (a plant head or HR
+    chasing their own ladder). Not an approver nudging themselves."""
+    if r.status != Requisition.PENDING or not r.stage:
+        return False
+    if r.raised_by_id == user.pk:
+        return True
+    return bool(rights and (rights.may(R.MANAGE_BUDGET) or rights.plant_wide()))
+
+
+def _nudged_recently(r):
+    """A follow-up button with no cooldown is a way to mail a plant head
+    eleven times in a morning, which is how a mail rule gets written and the
+    whole tool stops being read."""
+    if not r.reminded_at:
+        return False
+    hours = (timezone.now() - r.reminded_at).total_seconds() / 3600.0
+    return hours < REMIND_COOLDOWN_HOURS
+
+
 def _requisition(r, viewer=None, rights=None):
     out = {
         'id': r.pk, 'number': r.number,
@@ -148,6 +172,9 @@ def _requisition(r, viewer=None, rights=None):
         'createdAt': r.created_at.isoformat(),
         'closedAt': r.closed_at.isoformat() if r.closed_at else None,
         'live': r.is_live(),
+        'expired': r.is_expired(),
+        'filledAt': r.filled_at.isoformat() if r.filled_at else None,
+        'remindedAt': r.reminded_at.isoformat() if r.reminded_at else None,
         'waitingHours': _waiting_hours(r),
         'steps': [_step(s) for s in r.steps.all()],
     }
@@ -155,6 +182,7 @@ def _requisition(r, viewer=None, rights=None):
         out['canAct'] = may_act(r, viewer) is not None
         out['canWithdraw'] = (r.raised_by_id == viewer.pk and r.status == Requisition.PENDING)
         out['canFill'] = _may_fill(r, viewer, rights)
+        out['canRemind'] = _may_remind(r, viewer, rights) and not _nudged_recently(r)
     return out
 
 
@@ -491,6 +519,33 @@ class AnalyticsView(Scoped):
 
         stuck = sorted([r for r in reqs if r.status == Requisition.PENDING],
                        key=lambda r: -(_waiting_hours(r) or 0))[:10]
+
+        # How long the open ones have been open, in bands rather than an
+        # average: one request parked for six weeks and nine decided the
+        # same day average out to "about five days", which is a sentence
+        # about nothing. The last band is the one anybody acts on.
+        ageing = [{'slug': 'd0', 'label': 'Under 2 days', 'count': 0},
+                  {'slug': 'd2', 'label': '2 to 7 days', 'count': 0},
+                  {'slug': 'd7', 'label': '1 to 2 weeks', 'count': 0},
+                  {'slug': 'd14', 'label': 'Over 2 weeks', 'count': 0}]
+        for r in reqs:
+            if r.status != Requisition.PENDING:
+                continue
+            days = (_waiting_hours(r) or 0) / 24.0
+            idx = 0 if days < 2 else 1 if days < 7 else 2 if days < 14 else 3
+            ageing[idx]['count'] += 1
+
+        # An approval whose period has run out with people still unhired is
+        # the one a department has to ask for again, and on a screen that
+        # only knows the four statuses it reads exactly like a live one.
+        expired = [r for r in reqs if r.is_expired(today)]
+        # From the signature to somebody actually starting. Only requests
+        # where HR has recorded a joiner can answer it, and a request with
+        # nobody recorded is not a slow fill -- it is an unanswered question.
+        fill_days = [(r.filled_at.date() - r.closed_at.date()).days
+                     for r in reqs
+                     if r.filled_at and r.closed_at and r.filled
+                     and r.filled_at >= r.closed_at]
         short = sorted([r for r in rows if r['vacancies'] > 0],
                        key=lambda r: -r['vacancies'])[:10]
         over = sorted([r for r in rows if r['vacancies'] < 0],
@@ -518,8 +573,44 @@ class AnalyticsView(Scoped):
             'peopleAsked': sum(r.count for r in reqs),
             'peopleApproved': sum(r.count for r in reqs if r.status == Requisition.APPROVED),
             'peopleJoined': sum(r.filled for r in reqs),
+            'ageing': ageing,
+            'expired': {
+                'requests': len(expired),
+                'people': sum(max(r.count - r.filled, 0) for r in expired),
+            },
+            'urgentPending': sum(1 for r in reqs if r.status == Requisition.PENDING
+                                 and r.priority == Requisition.URGENT),
+            'daysToFill': (round(sum(fill_days) / len(fill_days), 1) if fill_days else None),
+            'fillsMeasured': len(fill_days),
             'headcountPartial': counts['partial'],
         })
+
+
+class MovementView(Scoped):
+    """Who joined, and how long people stay -- over the departments in scope.
+
+    Behind the analytics right rather than the people right: it is counts
+    per month and per tenure band, not a named list of who is on the floor.
+    The recent-joiners list it carries is names and joining dates, which is
+    the one thing on the celebrations card every employee already sees.
+    """
+
+    def get(self, request):
+        user, rights, err = self.open(request, R.VIEW_ANALYTICS)
+        if err:
+            return err
+        data = movement.read(refresh=request.GET.get('refresh') == '1')
+        if rights.plant_wide():
+            scope = None
+        else:
+            scope = sorted(rights.departments or [])
+        out = movement.summarise(data, scope)
+        out['scopeIsPlant'] = rights.plant_wide()
+        # Only a plant-wide reader is shown the spellings nobody could be
+        # filed under -- the same rule the Overview's unmatched list follows.
+        out['unmatched'] = ([{'department': t, 'people': n} for t, n in data['unmatched']]
+                            if rights.plant_wide() else [])
+        return Response(out)
 
 
 # ---------------------------------------------------------------------------
@@ -554,6 +645,17 @@ class RequisitionsView(Scoped):
         state = request.GET.get('status') or ''
         if state in dict(Requisition.STATUSES):
             rows = rows.filter(status=state)
+        elif state == 'expired':
+            # Not a stored status and deliberately not one: expiry is a fact
+            # about today's date, so it is asked as a date filter and never
+            # written into a column something would have to come along and
+            # change. Outstanding people only -- an approval that ran out
+            # with everybody hired is a finished job, not a loose end.
+            rows = rows.filter(status=Requisition.APPROVED,
+                               to_date__lt=timezone.localdate()).exclude(
+                                   filled__gte=models.F('count'))
+        elif state == 'urgent':
+            rows = rows.filter(priority=Requisition.URGENT, status=Requisition.PENDING)
         if request.GET.get('mine') == '1':
             rows = rows.filter(raised_by=user)
         if request.GET.get('waitingOnMe') == '1':
@@ -571,6 +673,7 @@ class RequisitionsView(Scoped):
             'kinds': [{'value': v, 'label': l} for v, l in Requisition.KINDS],
             'shifts': [{'value': v, 'label': l} for v, l in Requisition.SHIFTS],
             'priorities': [{'value': v, 'label': l} for v, l in Requisition.PRIORITIES],
+            'remindCooldownHours': REMIND_COOLDOWN_HOURS,
             'ladder': [{'role': r, 'label': dict(DeptRole.ROLES)[r]} for r in Requisition.LADDER],
         })
 
@@ -632,6 +735,9 @@ class RequisitionsView(Scoped):
                              'shift': shift, 'priority': priority},
                      object_type='manpower_requisition', request=request)
         req.refresh_from_db()
+        # After the commit and the log, never before: a mail about a request
+        # that then failed to save is worse than no mail.
+        notify.raised(req, user)
         return Response(_requisition(req, user, rights), status=http.HTTP_201_CREATED)
 
 
@@ -666,6 +772,7 @@ class RequisitionActView(Scoped):
                      detail={'number': req.number, 'role': step.role, 'decision': decision,
                              'status': req.status}, object_type='manpower_requisition',
                      request=request)
+        notify.decided(req, step, user)
         return Response(_requisition(req, user, rights))
 
 
@@ -683,13 +790,58 @@ class RequisitionWithdrawView(Scoped):
             return _err('Only the person who raised it can withdraw it.', http.HTTP_403_FORBIDDEN)
         if req.status != Requisition.PENDING:
             return _err('It has already been decided.')
+        # Read before it is cleared: the people to tell are the ones who
+        # were holding it, and `stage` is about to be emptied.
+        was_with = req.stage
         req.status, req.stage = Requisition.WITHDRAWN, ''
         req.closed_at = timezone.now()
         req.save(update_fields=['status', 'stage', 'closed_at', 'updated_at'])
         log_activity(user, 'updated', summary=f'Manpower request {req.number} withdrawn',
                      detail={'number': req.number}, object_type='manpower_requisition',
                      request=request)
+        notify.withdrawn(req, was_with, user)
         return Response(_requisition(req, user, rights))
+
+
+class RequisitionRemindView(Scoped):
+    """Nudge whoever is holding this request.
+
+    The honest reason this exists: the ladder has four rungs and a request
+    that reaches a rung on a Friday can sit there until somebody asks. The
+    tool already measures that on the Analytics screen; this is the part
+    that does something about it, without turning into a scheduled nag --
+    one person asks, once, and the mail says who asked.
+    """
+
+    def post(self, request, pk):
+        user, rights, err = self.open(request)
+        if err:
+            return err
+        req = Requisition.objects.filter(pk=pk).select_related('department').first()
+        if not req:
+            return _err('That request no longer exists.', http.HTTP_404_NOT_FOUND)
+        if req.status != Requisition.PENDING:
+            return _err('It has already been decided, so there is nobody to remind.')
+        if not _may_remind(req, user, rights):
+            return _err('Only the person who raised it, or HR, can send a reminder.',
+                        http.HTTP_403_FORBIDDEN)
+        if _nudged_recently(req):
+            return _err(f'A reminder was already sent for {req.number}. '
+                        f'It can be sent again after {REMIND_COOLDOWN_HOURS} hours.')
+        holders = [u for u in approvers(req.stage, req.department) if u.pk != user.pk]
+        if not holders:
+            return _err(f'Nobody holds the {dict(DeptRole.ROLES).get(req.stage, "rung")} '
+                        f'for {req.department.name}, so the request is stuck rather than '
+                        'waiting. An administrator has to name somebody under Setup.')
+        req.reminded_at = timezone.now()
+        req.save(update_fields=['reminded_at', 'updated_at'])
+        notify.reminded(req, user)
+        log_activity(user, 'updated', summary=f'Manpower request {req.number}: reminder sent',
+                     detail={'number': req.number, 'role': req.stage,
+                             'people': [u.name for u in holders]},
+                     object_type='manpower_requisition', request=request)
+        return Response({'ok': True, 'reminded': [u.name for u in holders],
+                         'requisition': _requisition(req, user, rights)})
 
 
 class RequisitionFillView(Scoped):
@@ -720,10 +872,16 @@ class RequisitionFillView(Scoped):
             return _err(f'{req.number} was approved for {req.count}. '
                         f'Raise another request rather than recording more than that.')
         was, req.filled = req.filled, filled
-        req.save(update_fields=['filled', 'updated_at'])
+        # Dated only when somebody has actually joined. Recording nil is a
+        # correction, and stamping it would date the hire to the day the
+        # mistake was fixed.
+        req.filled_at = timezone.now() if filled else None
+        req.save(update_fields=['filled', 'filled_at', 'updated_at'])
         log_activity(user, 'updated', summary=f'Manpower request {req.number}: {filled} joined',
                      detail={'number': req.number, 'was': was, 'now': filled},
                      object_type='manpower_requisition', request=request)
+        if filled != was:
+            notify.filled(req, was, filled, user)
         return Response(_requisition(req, user, rights))
 
 
@@ -946,10 +1104,22 @@ class ExportView(Scoped):
         if err:
             return err
         what = request.GET.get('what') or 'plan'
+        # The export right says a download may happen; it does not widen what
+        # may be in it. A board of named people needs the people right, and
+        # the punch columns need the attendance right on top of that -- the
+        # same two questions the Workforce screen asks.
+        if what == 'workforce' and not rights.may(R.VIEW_PEOPLE):
+            return _err(R.deny(R.VIEW_PEOPLE), http.HTTP_403_FORBIDDEN)
         today = timezone.localdate()
-        response = HttpResponse(content_type='text/csv')
+        response = HttpResponse(content_type='text/csv; charset=utf-8')
         name = f'manpower-{what}-{today.isoformat()}.csv'
         response['Content-Disposition'] = f'attachment; filename="{name}"'
+        # Excel on Windows decodes a CSV as Windows-1252 unless the file
+        # starts with a UTF-8 BOM -- the charset above is advisory and it
+        # ignores it. Without this an em-dash arrives as a three-character
+        # mess down whole columns, which is how the attendance exports were
+        # fixed and is worth doing the same way here.
+        response.write('\ufeff')
         writer = csv.writer(response)
 
         if what == 'requests':
@@ -962,6 +1132,28 @@ class ExportView(Scoped):
                                  r.get_status_display(), dict(DeptRole.ROLES).get(r.stage, ''),
                                  r.filled, r.raised_by_name,
                                  r.created_at.date(), r.justification])
+        elif what == 'workforce':
+            day = _date(request.GET.get('date')) or today
+            board = workforce.board(day)
+            times = rights.may(R.VIEW_ATTENDANCE)
+            people = board['people']
+            if not rights.plant_wide():
+                allowed = rights.departments or set()
+                people = [p for p in people if p['departmentId'] in allowed]
+            head = ['Employee code', 'Name', 'Department', 'Designation', 'Shift']
+            if times:
+                head += ['In', 'Out', 'Hours', 'Late']
+            writer.writerow(head)
+            for p in people:
+                row = [p['code'], p['name'], p['department'], p['designation'], p['shift']]
+                if times:
+                    # Blank where there is nothing, never an em-dash: a dash
+                    # is text sitting in a numeric column and SUM over it
+                    # answers #VALUE!. Same rule as the attendance exports.
+                    row += [p['inTime'] or '', p['outTime'] or '',
+                            p['hours'] if p['hours'] is not None else '',
+                            'Yes' if p['late'] else '']
+                writer.writerow(row)
         else:
             rows, _counts, _today = _overview_rows(rights)
             writer.writerow(['Code', 'Department', 'Sub-department', 'On-roll staff',

@@ -588,8 +588,17 @@ class TheExportIsScopedToo(TestCase):
         who = person('E1', 'Manager', level=Access.MANAGER, scope=Access.PLANT)
         with mock.patch.object(workforce, '_fetch', return_value=[]):
             r = client_for(who).get('/api/manpowerplan/export/')
-        self.assertEqual(r['Content-Type'], 'text/csv')
+        self.assertEqual(r['Content-Type'], 'text/csv; charset=utf-8')
         self.assertIn('attachment; filename=', r['Content-Disposition'])
+
+    def test_it_starts_with_a_BOM_so_excel_reads_it_as_utf8(self):
+        """Without it Excel on Windows decodes the bytes as Windows-1252 and
+        anything non-ASCII arrives as a mess down whole columns. The charset
+        on the content type is advisory and Excel ignores it."""
+        who = person('E1', 'Manager', level=Access.MANAGER, scope=Access.PLANT)
+        with mock.patch.object(workforce, '_fetch', return_value=[]):
+            r = client_for(who).get('/api/manpowerplan/export/')
+        self.assertTrue(r.content.startswith(b'\xef\xbb\xbf'))
 
 
 class WhatTheToolTellsYouAboutYourself(TestCase):

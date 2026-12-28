@@ -191,6 +191,14 @@ class Requisition(models.Model):
     # approved request looks the same on the day it is signed and six weeks
     # later when nobody has been hired.
     filled = models.PositiveIntegerField(default=0)
+    # When HR last recorded a joiner against it. Kept so "how long from a
+    # signature to somebody actually starting" can be answered -- the figure
+    # everybody assumes the approval ladder is about.
+    filled_at = models.DateTimeField(null=True, blank=True)
+    # When somebody last nudged the rung holding it. The cooldown is read
+    # off this, so a follow-up button cannot become a way to mail a plant
+    # head eleven times in a morning.
+    reminded_at = models.DateTimeField(null=True, blank=True)
     from_date = models.DateField()
     to_date = models.DateField()
     justification = models.TextField()
@@ -224,6 +232,20 @@ class Requisition(models.Model):
         """Approved and covering the day asked about -- the only requests that
         add to a department's effective headcount."""
         return self.status == self.APPROVED and self.covers(on)
+
+    def is_expired(self, on=None):
+        """Approved, but its period has passed.
+
+        A separate question from `is_live`, which is also false for a request
+        whose period has not started yet. An approval that ran out with
+        people still unhired is the one a department needs to raise again,
+        and it reads identically to a live one on a screen that only knows
+        the four statuses -- there is no EXPIRED status and there must not
+        be one, because expiry is a fact about today's date and a stored
+        status would need something to come along and change it.
+        """
+        on = on or timezone.localdate()
+        return self.status == self.APPROVED and self.to_date < on
 
 
 class RequisitionStep(models.Model):

@@ -1443,6 +1443,87 @@ accusation about a named colleague.
   than `False` and the whole answer is marked `partial`. Everybody reading as
   absent would be the worse failure.
 
+### The ladder tells people now (`manpowerplan/notify.py`)
+
+The first version measured the problem and did not touch it: a request reached
+a rung, the holder of that rung learned nothing, and the Analytics screen grew
+a "sitting the longest" card about it. One short plain-text mail now goes out
+on every move, to the side the move is news for — the rung it landed on, the
+raiser when somebody signs, the people who were holding it when it is
+withdrawn, the raiser again when HR records a joiner.
+
+Same plumbing as `roompulse/notify.py` on purpose, and the same two rules:
+
+- **Called after the save and the `log_activity`, never before.** A mail about
+  a step that then failed to commit is worse than no mail.
+- **`_safe` wraps every entry point and SMTP sends on a thread.** Approving
+  headcount and telling somebody about it are two different jobs, and SMTP is
+  the one allowed to be unavailable. A plant head clearing eight requests does
+  not wait sixteen seconds for Gmail.
+- **Nobody is mailed about their own action.** Every function filters the
+  actor out of its own recipient list, so an HOD who also holds the RM rung
+  does not mail himself on the way past.
+- The mail carries the **justification and the dates**, not a "you have a
+  notification". An approver should be able to decide from the mail.
+
+`POST requisitions/<id>/remind/` is the part that does something about a
+request that has stopped moving: the raiser, or anybody plant-wide, nudges the
+rung holding it, and the mail says who asked. **`REMIND_COOLDOWN_HOURS` (12)
+is load-bearing** — a follow-up button with no cooldown is a way to mail a
+plant head eleven times in a morning, which is how a mail rule gets written and
+the whole tool stops being read. `canRemind` on the row is the same answer the
+endpoint gives, so the button is hidden rather than retried.
+
+### Expiry is a fact about today's date, never a status
+
+`Requisition.is_expired()` is approved **and** past `to_date`. There is no
+EXPIRED status and there must not be one: a stored status would need something
+to come along and change it, and nothing runs on a schedule here. The list
+filter `?status=expired` is therefore a date filter, and it excludes requests
+where everybody joined — an approval that ran out with the people hired is a
+finished job, not a loose end.
+
+`Requisition.filled_at` dates HR's record of a joiner, which is what makes
+"approved to joined" answerable at all. **It is cleared when the figure is set
+back to nought**: recording nil is a correction, and stamping it would date the
+hire to the day somebody fixed a typo.
+
+### Who joined, and why there are no leavers (`manpowerplan/movement.py`)
+
+`GET /movement/`, behind `VIEW_ANALYTICS`, scoped like everything else. Joiners
+per month over 18 months, tenure bands, the departments that grew, and the most
+recent joiners by name — read from `PortalUser.date_of_joining`, cached 30
+minutes.
+
+**There are no leavers and there cannot be, and the screen says so.**
+`sync_employees` asks HRMS with `EmpStatus: Active`, so somebody who leaves
+stops arriving and is marked inactive; **no date of leaving exists anywhere in
+the portal**. `updated_at` moves whenever any field changes, so an attrition
+figure built from it would file a departure in whichever month HRMS last
+corrected a designation — wrong in a way nobody could see. `leaversKnown` is
+always `False` and the panel explains it, which is also the only thing that
+will ever get the field added in HRMS.
+
+Three more things it will not guess:
+
+- **A blank joining date is counted (`noJoiningDate`), never dropped.**
+  Dropping those rows would quietly shrink every tenure band on the screen.
+- **A joining date in the future is not on the floor yet** — HR enters joiners
+  ahead of time — so it is in no band and no month until it arrives.
+- **`basis` is `directory`, which is not the plant.** Most of the 271 contract
+  workers in the signed budget have no intranet account, so every figure here
+  is a floor and the screen prints that.
+
+### The export asks the same two questions the screen does
+
+`?what=workforce` is a board of named people, so it needs `VIEW_PEOPLE` on top
+of `EXPORT`, and the punch columns need `VIEW_ATTENDANCE` on top of that — a
+download button is the commonest way round a rights layer. Every CSV now
+**starts with a UTF-8 BOM**: Excel on Windows decodes the bytes as
+Windows-1252 without it and ignores the charset on the content type. Empty
+cells are empty, never an em-dash — a dash is text sitting in a numeric column
+and SUM over it answers `#VALUE!`.
+
 ### What moves after an approval, and what never moves
 
 `Requisition.filled` is the only number in this app that changes after
