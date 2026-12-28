@@ -1872,6 +1872,10 @@ code**. Any signed-in employee; deliberately no AppKey (like Wishes).
   1,000 rows. The dates are the day the card was last saved (`updated_at`),
   as an IST-midnight range - never `__date`. `/api/idcard/people/<id>/` is
   one person's full card for viewing and download.
+  `/api/idcard/all/download/` takes the **same filters** (one `_filtered()`
+  for both) and returns an .xlsx of every matching card, **not capped** at
+  1,000, with each photo embedded in the first column; the filename carries
+  the date range (`Identity-Cards_<from>_to_<to>.xlsx`).
 - Migration `idcard/0001` depends on `accounts/0023_wish` **by hand**: the
   generator picked the untracked local `0024_npd_manager`, which would fail
   on QA. Check that dependency again if it is ever regenerated.

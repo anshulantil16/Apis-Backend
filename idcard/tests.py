@@ -120,3 +120,24 @@ class IdentityCardsToolTests(TestCase):
         body = self.client.get(f'/api/idcard/people/{self.a.pk}/', **self.auth).json()
         self.assertEqual(body['employeeCode'], 'SL0101')
         self.assertTrue(body['photo'].startswith('data:image/jpeg'))
+
+    def test_download_is_an_excel_of_the_same_filtered_cards(self):
+        import io
+        import openpyxl
+        from django.utils import timezone
+        today = timezone.localdate()
+        plain = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(self.plain)}'}
+        self.assertEqual(self.client.get('/api/idcard/all/download/', **plain).status_code, 403)
+
+        r = self.client.get(f'/api/idcard/all/download/?from={today}&to={today}', **self.auth)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(f'Identity-Cards_{today:%d-%m-%Y}_to_{today:%d-%m-%Y}.xlsx', r['Content-Disposition'])
+        ws = openpyxl.load_workbook(io.BytesIO(r.content)).active
+        names = [ws.cell(row=i, column=2).value for i in range(5, ws.max_row + 1)]
+        self.assertEqual(sorted(names), ['Asha', 'Bharat'])
+        self.assertEqual(len(ws._images), 1)        # Asha's photo, Bharat has none
+
+        r = self.client.get('/api/idcard/all/download/?photo=no', **self.auth)
+        ws = openpyxl.load_workbook(io.BytesIO(r.content)).active
+        self.assertEqual(ws.cell(row=5, column=2).value, 'Bharat')
+        self.assertEqual(ws.max_row, 5)

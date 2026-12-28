@@ -193,30 +193,37 @@ def _day(value):
         return None
 
 
+def _filtered(q):
+    """The saved cards matching ?from=&to=&q=&photo=, newest first. One
+    function for the list and its download, so the file holds exactly what
+    the screen shows."""
+    qs = IdCardDetails.objects.select_related('user').order_by('-updated_at')
+    # Dates are the day the card was last saved (photo or details), as a
+    # datetime range against IST midnights - never __date, which counts
+    # zero on the MySQL servers (CLAUDE.md, "Never ask the database what
+    # day it is").
+    start, end = _day(q.get('from')), _day(q.get('to'))
+    if start:
+        qs = qs.filter(updated_at__gte=ist_day_start(start))
+    if end:
+        qs = qs.filter(updated_at__lt=ist_day_start(end + timedelta(days=1)))
+    if q.get('q'):
+        t = q['q'].strip()
+        qs = qs.filter(Q(user__name__icontains=t) | Q(user__employee_code__icontains=t)
+                       | Q(user__department__icontains=t) | Q(user__designation__icontains=t))
+    if q.get('photo') == 'yes':
+        qs = qs.exclude(photo=None)
+    elif q.get('photo') == 'no':
+        qs = qs.filter(photo=None)
+    return qs, start, end
+
+
 class AllIdCardsView(SessionRequiredAPIView):
     def get(self, request):
         _user, err = require_app(request, AppKey.IDENTITY_CARDS)
         if err:
             return err
-        q = request.query_params
-        qs = IdCardDetails.objects.select_related('user').order_by('-updated_at')
-        # Dates are the day the card was last saved (photo or details), as a
-        # datetime range against IST midnights - never __date, which counts
-        # zero on the MySQL servers (CLAUDE.md, "Never ask the database what
-        # day it is").
-        start, end = _day(q.get('from')), _day(q.get('to'))
-        if start:
-            qs = qs.filter(updated_at__gte=ist_day_start(start))
-        if end:
-            qs = qs.filter(updated_at__lt=ist_day_start(end + timedelta(days=1)))
-        if q.get('q'):
-            t = q['q'].strip()
-            qs = qs.filter(Q(user__name__icontains=t) | Q(user__employee_code__icontains=t)
-                           | Q(user__department__icontains=t) | Q(user__designation__icontains=t))
-        if q.get('photo') == 'yes':
-            qs = qs.exclude(photo=None)
-        elif q.get('photo') == 'no':
-            qs = qs.filter(photo=None)
+        qs, _start, _end = _filtered(request.query_params)
 
         rows = []
         total = with_photo = with_blood = with_emergency = 0
@@ -246,6 +253,105 @@ class AllIdCardsView(SessionRequiredAPIView):
             'firstDay': timezone.localtime(first).date().isoformat() if first else None,
             'today': timezone.localdate().isoformat(),
         })
+
+
+def _dmy(d):
+    return d.strftime('%d-%m-%Y') if d else ''
+
+
+def workbook(qs, start, end, filters):
+    """An .xlsx of the cards in qs: one row each, with the photo in the
+    first column. Every matching card, not capped like the screen list."""
+    import openpyxl
+    from openpyxl.drawing.image import Image as XlImage
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = 'Identity Cards'
+    if start or end:
+        span = f'{_dmy(start) or "the first card"} to {_dmy(end) or "today"}'
+    else:
+        span = 'all time'
+    ws['A1'] = 'APIS India - Identity Cards'
+    ws['A1'].font = Font(bold=True, size=14, color='92400E')
+    ws['A2'] = f'Cards saved {span}' + (f' · {filters}' if filters else '') + \
+        f' · downloaded {timezone.localtime().strftime("%d-%m-%Y %H:%M")}'
+    ws['A2'].font = Font(italic=True, color='64748B')
+
+    head = ['Photo', 'Name', 'Employee code', 'Department', 'Designation', 'Location',
+            'Date of joining', 'Blood group', 'Mobile', 'Emergency no.', 'Photo added on', 'Last saved']
+    widths = [12, 26, 15, 24, 26, 16, 15, 12, 15, 15, 18, 18]
+    hr = 4
+    fill = PatternFill('solid', fgColor='FDE68A')
+    for i, (h, w) in enumerate(zip(head, widths), start=1):
+        c = ws.cell(row=hr, column=i, value=h)
+        c.font = Font(bold=True, color='78350F')
+        c.fill = fill
+        ws.column_dimensions[get_column_letter(i)].width = w
+    ws.freeze_panes = ws.cell(row=hr + 1, column=1)
+
+    local = lambda dt: timezone.localtime(dt).strftime('%d-%m-%Y %H:%M') if dt else ''
+    n = 0
+    for n, d in enumerate(qs, start=1):
+        u = d.user
+        r = hr + n
+        values = [
+            '' if d.photo else 'No photo', u.name, u.employee_code, u.department, u.designation,
+            u.location, _dmy(u.date_of_joining),
+            d.blood_group or _blood((u.hrms_raw or {}).get('BloodGroup')),
+            d.mobile or u.office_mobile, d.emergency_mobile,
+            local(d.photo_updated_at), local(d.updated_at),
+        ]
+        for i, v in enumerate(values, start=1):
+            c = ws.cell(row=r, column=i, value=v)
+            c.alignment = Alignment(vertical='center')
+        if d.photo:
+            from PIL import Image
+            img = Image.open(io.BytesIO(bytes(d.photo))).convert('RGB')
+            img.thumbnail(THUMB_SIZE)
+            buf = io.BytesIO()
+            img.save(buf, 'PNG')
+            buf.seek(0)
+            pic = XlImage(buf)
+            pic.width, pic.height = 60, 77
+            ws.add_image(pic, f'A{r}')
+            ws.row_dimensions[r].height = 62
+    if not n:
+        ws.cell(row=hr + 1, column=2, value='No cards were saved in this period.')
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue(), n
+
+
+class IdCardsDownloadView(SessionRequiredAPIView):
+    """GET /api/idcard/all/download/ - the same filters as all/, as .xlsx."""
+
+    def get(self, request):
+        _user, err = require_app(request, AppKey.IDENTITY_CARDS)
+        if err:
+            return err
+        q = request.query_params
+        qs, start, end = _filtered(q)
+        words = []
+        if q.get('photo') == 'yes':
+            words.append('with photo')
+        elif q.get('photo') == 'no':
+            words.append('without photo')
+        if q.get('q'):
+            words.append(f'search "{q["q"].strip()}"')
+        data, _n = workbook(qs, start, end, ', '.join(words))
+        from django.http import HttpResponse
+        if start or end:
+            tag = f'{_dmy(start) or "start"}_to_{_dmy(end) or _dmy(timezone.localdate())}'
+        else:
+            tag = 'all-time'
+        resp = HttpResponse(
+            data, content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        resp['Content-Disposition'] = f'attachment; filename="Identity-Cards_{tag}.xlsx"'
+        resp['Access-Control-Expose-Headers'] = 'Content-Disposition'
+        return resp
 
 
 class PersonIdCardView(SessionRequiredAPIView):
