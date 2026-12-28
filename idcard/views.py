@@ -5,6 +5,10 @@
   POST   /api/idcard/me/photo/  multipart "photo": a passport-size photo
   DELETE /api/idcard/me/photo/
 
+The Identity Cards tool (AppKey.IDENTITY_CARDS, superadmin or granted):
+  GET    /api/idcard/all/?from=&to=&q=&photo=yes|no   every saved card, thumbnails
+  GET    /api/idcard/people/<id>/                     one person's card, full photo
+
 Only ever the caller's OWN card: the person comes from the session and no
 endpoint takes an employee code. Not behind an AppKey - like Wishes, a
 person's own card is not a tool somebody is granted.
@@ -17,11 +21,16 @@ blood group falls back to HRMS's BloodGroup where a sync has brought one.
 import base64
 import io
 import re
+from datetime import date, timedelta
 
+from django.core.cache import cache
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework.response import Response
 
-from accounts.auth import SessionRequiredAPIView, require_user
+from accounts.auth import SessionRequiredAPIView, require_app, require_user
+from accounts.models import AppKey
+from config.tz import ist_day_start
 
 from .models import IdCardDetails
 
@@ -149,3 +158,103 @@ class MyIdCardPhotoView(SessionRequiredAPIView):
             d.photo_updated_at = None
             d.save()
         return Response(card(user))
+
+
+# ── The Identity Cards tool: everybody's saved card ─────────────────────────
+
+LIST_LIMIT = 1000
+THUMB_SIZE = (84, 108)
+
+
+def _thumb(d):
+    """A small JPEG of the photo for the list, cached per photo version - the
+    full photos for a whole company would be tens of megabytes in one answer."""
+    if not d.photo:
+        return None
+    stamp = int(d.photo_updated_at.timestamp()) if d.photo_updated_at else 0
+    key = f'idcard:thumb:{d.pk}:{stamp}'
+    hit = cache.get(key)
+    if hit:
+        return hit
+    from PIL import Image
+    img = Image.open(io.BytesIO(bytes(d.photo))).convert('RGB')
+    img.thumbnail(THUMB_SIZE)
+    out = io.BytesIO()
+    img.save(out, 'JPEG', quality=80)
+    uri = 'data:image/jpeg;base64,' + base64.b64encode(out.getvalue()).decode()
+    cache.set(key, uri, timeout=30 * 24 * 3600)
+    return uri
+
+
+def _day(value):
+    try:
+        return date.fromisoformat(value) if value else None
+    except ValueError:
+        return None
+
+
+class AllIdCardsView(SessionRequiredAPIView):
+    def get(self, request):
+        _user, err = require_app(request, AppKey.IDENTITY_CARDS)
+        if err:
+            return err
+        q = request.query_params
+        qs = IdCardDetails.objects.select_related('user').order_by('-updated_at')
+        # Dates are the day the card was last saved (photo or details), as a
+        # datetime range against IST midnights - never __date, which counts
+        # zero on the MySQL servers (CLAUDE.md, "Never ask the database what
+        # day it is").
+        start, end = _day(q.get('from')), _day(q.get('to'))
+        if start:
+            qs = qs.filter(updated_at__gte=ist_day_start(start))
+        if end:
+            qs = qs.filter(updated_at__lt=ist_day_start(end + timedelta(days=1)))
+        if q.get('q'):
+            t = q['q'].strip()
+            qs = qs.filter(Q(user__name__icontains=t) | Q(user__employee_code__icontains=t)
+                           | Q(user__department__icontains=t) | Q(user__designation__icontains=t))
+        if q.get('photo') == 'yes':
+            qs = qs.exclude(photo=None)
+        elif q.get('photo') == 'no':
+            qs = qs.filter(photo=None)
+
+        rows = []
+        total = with_photo = with_blood = with_emergency = 0
+        for d in qs:
+            u = d.user
+            total += 1
+            with_photo += bool(d.photo)
+            blood = d.blood_group or _blood((u.hrms_raw or {}).get('BloodGroup'))
+            with_blood += bool(blood)
+            with_emergency += bool(d.emergency_mobile)
+            if len(rows) >= LIST_LIMIT:
+                continue
+            rows.append({
+                'id': u.pk, 'name': u.name, 'employeeCode': u.employee_code,
+                'department': u.department, 'designation': u.designation, 'location': u.location,
+                'dateOfJoining': u.date_of_joining.isoformat() if u.date_of_joining else None,
+                'bloodGroup': blood, 'mobile': d.mobile or u.office_mobile, 'emergencyMobile': d.emergency_mobile,
+                'thumb': _thumb(d), 'hasPhoto': bool(d.photo),
+                'photoUpdatedAt': d.photo_updated_at.isoformat() if d.photo_updated_at else None,
+                'updatedAt': d.updated_at.isoformat(),
+            })
+        first = IdCardDetails.objects.order_by('updated_at').values_list('updated_at', flat=True).first()
+        return Response({
+            'rows': rows, 'limited': total > LIST_LIMIT,
+            'counts': {'cards': total, 'withPhoto': with_photo, 'withoutPhoto': total - with_photo,
+                       'withBloodGroup': with_blood, 'withEmergency': with_emergency},
+            'firstDay': timezone.localtime(first).date().isoformat() if first else None,
+            'today': timezone.localdate().isoformat(),
+        })
+
+
+class PersonIdCardView(SessionRequiredAPIView):
+    def get(self, request, pk):
+        _user, err = require_app(request, AppKey.IDENTITY_CARDS)
+        if err:
+            return err
+        from accounts.models import PortalUser
+        person = PortalUser.objects.filter(pk=pk).first()
+        if not person:
+            return Response({'error': 'No such person.'}, status=404)
+        return Response(card(person))

@@ -78,3 +78,45 @@ class MyCardTests(TestCase):
         self.assertEqual((body['bloodGroup'], body['bloodGroupSource']), ('O-', 'self'))
         self.assertEqual(views._blood('ab -ve'), 'AB-')
         self.assertEqual(views._blood('unknown'), '')
+
+
+class IdentityCardsToolTests(TestCase):
+    def setUp(self):
+        from accounts.models import AppKey
+        self.admin = PortalUser.objects.create(employee_code='HR0001', email='hr@example.com', name='HR',
+                                               app_access=[AppKey.IDENTITY_CARDS.value])
+        self.plain = PortalUser.objects.create(employee_code='EM0001', email='em@example.com', name='Employee')
+        self.a = PortalUser.objects.create(employee_code='SL0101', email='a@example.com', name='Asha', department='Sales')
+        self.b = PortalUser.objects.create(employee_code='SL0102', email='b@example.com', name='Bharat', department='IT')
+        IdCardDetails.objects.create(user=self.a, photo=views.passport_jpeg(png()), blood_group='A+')
+        IdCardDetails.objects.create(user=self.b, emergency_mobile='9000000002')
+        self.auth = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(self.admin)}'}
+
+    def get(self, qs=''):
+        return self.client.get(f'/api/idcard/all/{qs}', **self.auth)
+
+    def test_it_is_granted_not_open(self):
+        plain = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(self.plain)}'}
+        self.assertEqual(self.client.get('/api/idcard/all/', **plain).status_code, 403)
+        self.assertEqual(self.client.get(f'/api/idcard/people/{self.a.pk}/', **plain).status_code, 403)
+
+    def test_every_saved_card_is_listed_with_a_small_photo(self):
+        body = self.get().json()
+        self.assertEqual(body['counts'], {'cards': 2, 'withPhoto': 1, 'withoutPhoto': 1,
+                                          'withBloodGroup': 1, 'withEmergency': 1})
+        asha = next(r for r in body['rows'] if r['name'] == 'Asha')
+        self.assertTrue(asha['thumb'].startswith('data:image/jpeg'))
+
+    def test_filters(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        today = timezone.localdate()
+        self.assertEqual(self.get(f'?from={today}&to={today}').json()['counts']['cards'], 2)
+        self.assertEqual(self.get(f'?to={today - timedelta(days=1)}').json()['counts']['cards'], 0)
+        self.assertEqual([r['name'] for r in self.get('?photo=yes').json()['rows']], ['Asha'])
+        self.assertEqual([r['name'] for r in self.get('?q=it').json()['rows']], ['Bharat'])
+
+    def test_one_persons_full_card(self):
+        body = self.client.get(f'/api/idcard/people/{self.a.pk}/', **self.auth).json()
+        self.assertEqual(body['employeeCode'], 'SL0101')
+        self.assertTrue(body['photo'].startswith('data:image/jpeg'))

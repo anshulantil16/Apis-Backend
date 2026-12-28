@@ -1865,6 +1865,13 @@ code**. Any signed-in employee; deliberately no AppKey (like Wishes).
   code. Any upload is re-encoded by Pillow to a 420x540 JPEG (EXIF-upright,
   centre-cropped to the passport ratio, ~50 KB); anything Pillow cannot read
   is refused, 8 MB max.
+- **Identity Cards tool** (`AppKey.IDENTITY_CARDS`, superadmin or granted):
+  `/api/idcard/all/?from=&to=&q=&photo=yes|no` lists every saved card with a
+  84x108 thumbnail (cached per photo version; full photos for everyone would
+  be tens of MB), counts over the whole filtered set, newest first, capped at
+  1,000 rows. The dates are the day the card was last saved (`updated_at`),
+  as an IST-midnight range - never `__date`. `/api/idcard/people/<id>/` is
+  one person's full card for viewing and download.
 - Migration `idcard/0001` depends on `accounts/0023_wish` **by hand**: the
   generator picked the untracked local `0024_npd_manager`, which would fail
   on QA. Check that dependency again if it is ever regenerated.
