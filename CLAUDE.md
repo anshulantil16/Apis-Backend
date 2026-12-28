@@ -1847,3 +1847,24 @@ Deleting rows out from under a published result leaves an announcement
 describing a count that no longer exists, and nothing afterwards could say
 that had happened. Taking the announcement back is one press and makes the
 sequence deliberate.
+
+## My ID card (`idcard/`) - own card only, photo kept off media/
+
+`/api/idcard/me/` (GET, PATCH), `/api/idcard/me/photo/` (POST, DELETE). The
+person always comes from the session - **no endpoint takes an employee
+code**. Any signed-in employee; deliberately no AppKey (like Wishes).
+
+- Name, code, department, designation, joining date: from the directory,
+  read-only. **HRMS gives no blood group or emergency number we can rely
+  on**, so the person enters them (`IdCardDetails`); `BloodGroup` is now also
+  asked of HRMS (unproven on this tenant) and used only when the person has
+  not entered one. Mobile is the HRMS office number unless they enter one -
+  `PersonalMobileNo` is still never stored from HRMS.
+- **The photo is a BinaryField, not a file under `media/`**: everything there
+  is served to anyone with the link, and this is a face beside a name and a
+  code. Any upload is re-encoded by Pillow to a 420x540 JPEG (EXIF-upright,
+  centre-cropped to the passport ratio, ~50 KB); anything Pillow cannot read
+  is refused, 8 MB max.
+- Migration `idcard/0001` depends on `accounts/0023_wish` **by hand**: the
+  generator picked the untracked local `0024_npd_manager`, which would fail
+  on QA. Check that dependency again if it is ever regenerated.

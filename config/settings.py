@@ -69,6 +69,7 @@ INSTALLED_APPS = [
     'attendance',
     'manpower',
     'nominations',
+    'idcard',
 ]
 
 MIDDLEWARE = [

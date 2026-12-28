@@ -1,0 +1,8 @@
+from django.urls import path
+
+from . import views
+
+urlpatterns = [
+    path('me/', views.MyIdCardView.as_view()),
+    path('me/photo/', views.MyIdCardPhotoView.as_view()),
+]
