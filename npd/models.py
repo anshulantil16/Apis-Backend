@@ -252,10 +252,14 @@ def is_hod(user):
 
 
 def can_manage(user):
-    """Super admin, or an NPD HOD who can still open the tracker."""
+    """Super admin, someone granted "NPD Tracker - full access" in the Admin
+    Console, or an NPD HOD who can still open the tracker. All three see and
+    edit every product and do what the HOD does; only the HOD may Reset."""
     if not (user and user.is_active):
         return False
     if user.is_superadmin:
         return True
     from accounts.models import AppKey
+    if user.can_open(AppKey.NPD_FULL):
+        return True
     return user.can_open(AppKey.NPD_TRACKER) and NpdManager.objects.filter(user=user).exists()

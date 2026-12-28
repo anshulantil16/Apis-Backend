@@ -172,6 +172,26 @@ class NpdHod(NpdTracker):
         self.client.delete(f'{BASE}/managers/?userId={hod.id}', **self._auth(self.admin))
         self.assertEqual(self._add(hod).status_code, 403)
 
+    def test_full_access_from_the_admin_console_works_like_the_hod(self):
+        full = PortalUser.objects.create(email='f@apisindia.com', employee_code='F1', name='Full',
+                                         app_access=[AppKey.NPD_FULL])
+        # one tick opens the tracker itself too
+        self.assertIn(AppKey.NPD_TRACKER.value, full.allowed_apps)
+        lists = self.client.get(f'{BASE}/products/', **self._auth(full)).json()
+        self.assertTrue(lists['canManage'])
+        self.assertFalse(lists['canReset'])                 # Reset stays the HOD's own
+        self.assertEqual([p['id'] for p in lists['products']], [self.p.id])   # sees what is not his
+        self.assertEqual(self._update(full, note='checked').status_code, 200)
+        r = self._add(full)
+        self.assertEqual(r.status_code, 201, r.content)
+        r = self.client.patch(f'{BASE}/products/{r.json()["id"]}/', {'ownerId': self.owner.id},
+                              content_type='application/json', **self._auth(full))
+        self.assertEqual(r.json()['owner']['id'], self.owner.id)
+
+        full.app_access = []
+        full.save()
+        self.assertEqual(self.client.get(f'{BASE}/products/', **self._auth(full)).status_code, 403)
+
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend', EMAIL_DEV_ONLY=True)
 class NpdHodMail(NpdTracker):

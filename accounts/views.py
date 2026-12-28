@@ -18,7 +18,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from config.tz import IST, ist_day_start, local_str
-from .models import (AppKey, DEFAULT_APPS, SUPERADMIN_BOOTSTRAP_EMAIL,
+from .models import (AppKey, DEFAULT_APPS, IMPLIED_APPS, SUPERADMIN_BOOTSTRAP_EMAIL,
                      HrmsSyncLog, PortalOTP, PortalSession, PortalUser, Wish)
 from . import wishes
 from .services import hrms, stock
@@ -427,8 +427,11 @@ class AdminUsersView(_AdminView):
         per_app = {c.value: 0 for c in AppKey}
         for access, is_super in (PortalUser.objects.filter(is_active=True)
                                  .values_list('app_access', 'is_superadmin')):
+            held = set(access or [])
+            for a in list(held):
+                held.update(IMPLIED_APPS.get(a, ()))   # full NPD access opens the tracker too
             for key in per_app:
-                if is_super or key in (access or []):
+                if is_super or key in held:
                     per_app[key] += 1
 
         return Response({

@@ -1282,6 +1282,12 @@ then loads it into the FSSAI reminder exactly as the page's upload does
   is the one check -- super admin or an HOD who still has the NPD grant.
 - **The NPD HOD can view and edit every product**, whoever it is assigned to
   (same as a super admin). An HOD's own updates still mail nobody.
+- **"NPD Tracker - full access"** (`AppKey.NPD_FULL`, ticked in the Admin
+  Console) makes `can_manage()` true: everything the HOD does except Reset
+  (`is_hod` only), and they are not an HOD, so their writes still mail the
+  HODs. It **implies `NPD_TRACKER`** through `accounts.models.IMPLIED_APPS`,
+  applied in `PortalUser.allowed_apps` (which `can_open()` now reads), so the
+  sign-in's list, the sidebar and every `require_app` agree on one tick.
 - **The HOD is mailed when the assigned person writes anything** on a product
   (update, stage details, brief) -- `npd/notify.py`, one mail per HOD, called
   after the save, never raises. **An HOD's own update mails nobody.** Sender
