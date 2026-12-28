@@ -17,6 +17,7 @@ urlpatterns = [
     path('budget/', views.BudgetView.as_view()),
     path('roles/', views.RolesView.as_view()),
     path('access/', views.AccessView.as_view()),
+    path('roster/', views.RosterView.as_view()),
     path('people/', views.PeopleView.as_view()),
     path('export/', views.ExportView.as_view()),
 ]

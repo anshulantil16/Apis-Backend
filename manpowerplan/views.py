@@ -43,7 +43,7 @@ from accounts.models import AppKey, PortalUser
 from accounts.moderation import log_activity
 
 from . import movement, notify, rights as R
-from . import roster, workforce
+from . import people, roster, workforce
 from .models import (FY, Access, BudgetLine, Department, DeptRole, Requisition,
                      RequisitionStep, approvers, may_act, next_number, pending_for,
                      settle, start)
@@ -1168,3 +1168,34 @@ class ExportView(Scoped):
         log_activity(user, 'viewed', summary=f'Manpower Planning export ({what})',
                      object_type='manpower_export', request=request)
         return response
+
+
+class RosterView(Scoped):
+    """Who the signed headcount is made of, by name, against today's punches.
+
+    `/overview/` answers how many people a department is *allowed*; this
+    answers which people those are and which of them swiped in. It needs
+    `VIEW_PEOPLE`, because that is the right that governs a named list --
+    the same right the workforce board asks for.
+
+    The punch times are **not** gated on `VIEW_ATTENDANCE` here, unlike the
+    board: this returns a present/absent fact for the day, not a clock time
+    against a shift. Where the feed could not be read every `present` is
+    `None` and `punchFeedPartial` is true, and the screen says so rather
+    than drawing four hundred absentees.
+    """
+
+    def get(self, request):
+        user, rights, err = self.open(request, R.VIEW_PEOPLE)
+        if err:
+            return err
+        dept_ids = None if rights.departments is None else sorted(rights.departments)
+        data = people.summarise(
+            fy=FY, department_ids=dept_ids,
+            refresh=request.GET.get('refresh') in ('1', 'true', 'yes'))
+        # Only an administrator is shown the sheet-vs-directory disagreements:
+        # it is a data-quality list for whoever fixes HRMS, not something a
+        # supervisor can act on.
+        if rights.may(R.MANAGE_BUDGET):
+            data['conflicts'] = people.conflicts(fy=FY)
+        return Response(data)

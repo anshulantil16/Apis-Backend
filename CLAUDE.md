@@ -1531,6 +1531,72 @@ Three more things it will not guess:
   workers in the signed budget have no intranet account, so every figure here
   is a floor and the screen prints that.
 
+### The named roster (`manpowerplan/people.py`) — the 400 nobody else can see
+
+`BudgetLine` says a sub-department is allowed nine contract workers.
+`RosterEntry` says **which nine**, by employee code, and that is a different
+kind of fact — which is why it is a different table. A budget line is a number
+somebody signed; a roster entry is a person who either is or is not on the
+floor this morning, and being able to ask the punch feed that question is the
+whole value of holding it.
+
+**Most of these people are invisible to every other tool here.** Measured
+against the live portal: 664 accounts, of which 526 are `SL` (sales), 83 `HO`
+and only **50** are the plant's `RK` codes — and **zero** carry a `C` code. The
+signed sheet carries those 50 plus roughly four hundred C-coded contract
+workers with no intranet account, no email and no HRMS record this portal can
+see. Of eight codes sampled off the signed sheet, four were in the portal
+(`RK00004/00027/00036/00197`) and four were not (`RK00055`, `RK00119`,
+`C000041`, `C002548`). **The sheet is not a duplicate of HRMS; it is the only
+record of most of the plant.**
+
+Two sources, kept apart on purpose, and the separation is the whole design:
+
+- `source=DIRECTORY` rows are generated from `accounts.PortalUser` by
+  `sync_from_directory()` (`manage.py sync_roster`) and can be regenerated at
+  will. A sync deletes **only its own** stale rows.
+- `source=SHEET` rows come from the signed workbook via
+  `manage.py import_roster <file.xlsx|csv>`. They are the only record of the
+  contract workers **and** a point-in-time document with a signature on it, so
+  a directory sync never touches them — `MANUAL` rows are protected the same
+  way, since each exists because somebody knows something HRMS does not.
+
+**A disagreement between the two is shown, never resolved.** `conflicts()`
+reports codes whose sheet department and directory department differ, and
+nothing moves. Which of the two is right depends on what changed and when.
+
+- **`present` is `None` everywhere when the punch feed is partial**, not 0. A
+  roster of four hundred people all reading absent is a far worse lie than an
+  honest blank, and `punchFeedPartial` is on the response so the screen can
+  say which it is.
+- **`sheetLoaded` is on every answer.** False means the roster is the directory
+  alone — the on-roll population — and the screen prints that rather than
+  presenting a short list as the plant. It is the one caveat somebody would
+  otherwise read straight past.
+- **The directory's spelling of a name wins** where the code matches an
+  account: the workbook is a transcription of a scan and this is a colleague's
+  name. `nameConfirmed` is true only where the directory confirms it or
+  somebody ticked it.
+- **The unique constraint on `(fy, code)` is conditional on a non-blank code.**
+  The Filling list carries three Pooja and two Rekha with no codes at all, and
+  an unconditional constraint would refuse four of them.
+- `import_roster` **refuses a row whose department matches nothing** and prints
+  the spelling with a count — filing forty people under the nearest name is the
+  one failure this tool exists to make visible. Same for a row with neither a
+  code nor a name: there is no person there. It never deletes; re-running
+  replaces a row with the same code, so the workbook can be loaded a few pages
+  at a time. `--replace` clears the FY's sheet rows first, `--dry-run` writes
+  nothing.
+- A code-less row is matched on `(fy, name, department, sub_dept)` instead,
+  which is the best that row allows and keeps a second run from duplicating it.
+
+`GET /roster/` is behind `VIEW_PEOPLE` and scoped like every other read. The
+punch times are **not** additionally gated on `VIEW_ATTENDANCE` as the
+workforce board's are: this returns a present/absent fact for the day, not a
+clock time measured against somebody's shift. The conflict list is added for
+`MANAGE_BUDGET` only — it is a data-quality list for whoever fixes HRMS, not
+something a supervisor can act on.
+
 ### The export asks the same two questions the screen does
 
 `?what=workforce` is a board of named people, so it needs `VIEW_PEOPLE` on top

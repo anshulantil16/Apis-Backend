@@ -426,3 +426,96 @@ class Access(models.Model):
 
 
 __all__ += ['Access']
+
+
+class RosterEntry(models.Model):
+    """One named person the signed Manpower Budget is made of.
+
+    `BudgetLine` says a sub-department is allowed nine contract workers.
+    This says which nine, by employee code -- and that is a different kind
+    of fact, which is why it is a different table. A budget line is a number
+    somebody signed; a roster entry is a person who either is or is not on
+    the floor this morning, and the whole value of holding it is being able
+    to ask the punch feed that question.
+
+    **Most of these people are invisible to every other tool here.** The
+    portal directory carries 664 accounts, of which 50 are the plant's RK
+    codes; the signed sheet carries those plus roughly four hundred C-coded
+    contract workers who have no intranet account, no email and no HRMS
+    record this portal can see. They are the majority of the plant and until
+    now the tool could only say how many of them were *allowed*.
+
+    Two sources, kept apart on purpose:
+
+    - `DIRECTORY` rows are generated from `accounts.PortalUser` and can be
+      regenerated at will. They are the part we can be certain of today.
+    - `SHEET` rows come from the signed budget workbook. They are the only
+      record of the contract workers, and they are also a point-in-time
+      document somebody put their signature on -- so they are never
+      overwritten by a directory sync, and a disagreement between the two is
+      something to show a human, not something to resolve automatically.
+
+    `name` is what the source called this person. Where the code matches a
+    directory account, the screen prefers the directory's spelling, because
+    that one is maintained and the sheet is a scan of a printout.
+    """
+
+    DIRECTORY = 'directory'
+    SHEET = 'sheet'
+    MANUAL = 'manual'
+    SOURCES = [
+        (DIRECTORY, 'Intranet directory'),
+        (SHEET, 'Signed budget sheet'),
+        (MANUAL, 'Entered by hand'),
+    ]
+
+    ON_ROLL = 'on'
+    OFF_ROLL = 'off'
+    ROLLS = [(ON_ROLL, 'On roll'), (OFF_ROLL, 'Off roll / contract')]
+
+    fy = models.CharField(max_length=9, default=FY)
+    department = models.ForeignKey(Department, on_delete=models.CASCADE,
+                                   related_name='roster')
+    # Free text rather than a FK to BudgetLine: the sheet files some people
+    # under a sub-department that has no budget row of its own, and dropping
+    # them would make the roster quietly smaller than the sheet.
+    sub_dept = models.CharField(max_length=120, blank=True)
+
+    # The employee code as the source gives it. Indexed because every join
+    # this table exists for -- directory, punch feed, the other sheet -- is
+    # on the code. Blank is allowed: a few sheet rows have a name and no code.
+    code = models.CharField(max_length=40, blank=True, db_index=True)
+    name = models.CharField(max_length=200, blank=True)
+    designation = models.CharField(max_length=120, blank=True)
+    roll = models.CharField(max_length=4, choices=ROLLS, default=ON_ROLL)
+
+    source = models.CharField(max_length=12, choices=SOURCES, default=SHEET)
+    # False where the name came off the scanned sheet and nothing has
+    # confirmed it since. The screen says so rather than presenting a
+    # half-read name as a colleague's record.
+    name_confirmed = models.BooleanField(default=False)
+    note = models.CharField(max_length=300, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['department__name', 'sub_dept', 'name']
+        indexes = [models.Index(fields=['fy', 'department'])]
+        constraints = [
+            # Only where there IS a code. Two sheet rows with no code and the
+            # same first name are two different people often enough -- see
+            # the Filling list, which has three Pooja and two Rekha.
+            models.UniqueConstraint(fields=['fy', 'code'], condition=~models.Q(code=''),
+                                    name='mpp_roster_code_once'),
+        ]
+
+    def __str__(self):
+        return f'{self.code or "?"} {self.name} ({self.department.code})'
+
+    @property
+    def is_contract(self):
+        return self.roll == self.OFF_ROLL
+
+
+__all__ += ['RosterEntry']
