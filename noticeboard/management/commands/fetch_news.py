@@ -17,7 +17,7 @@ would actually look.
 from django.core.management.base import BaseCommand
 
 from noticeboard.models import NewsSource
-from noticeboard.newsfeed import fetch_all
+from noticeboard.newsfeed import fetch_all, purge_old
 
 
 class Command(BaseCommand):
@@ -25,9 +25,15 @@ class Command(BaseCommand):
 
     def handle(self, *args, **opts):
         if not NewsSource.objects.filter(is_active=True).exists():
+            # Still sweep. Turning every feed off is exactly when old stories
+            # would otherwise sit on the dashboard forever, because the only
+            # thing that ever deletes them used to run at the end of a fetch.
+            gone = purge_old()
             self.stdout.write(self.style.WARNING(
                 'No active news sources are set up - nothing to fetch. '
                 'Add one in Admin Console > Dashboard Content > Daily News.'))
+            if gone:
+                self.stdout.write(f'{gone} old stor{"y" if gone == 1 else "ies"} removed.')
             return
 
         results = fetch_all()

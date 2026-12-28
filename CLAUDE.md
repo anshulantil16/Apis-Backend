@@ -474,10 +474,27 @@ reason spelled out in `accounts/management/commands/sync_hrms.py`.
   (pinned bypasses it), so the strip empties itself. `purge_old()` runs at the
   end of every fetch and deletes fetched rows past `PURGE_AFTER_DAYS`;
   hand-written and pinned rows are never purged.
+- **The window is two days: today and yesterday.** It was a month, and a month
+  produced a console full of 44-, 62- and 87-day-old stories under the words
+  "latest updates". The three constants are now one chain --
+  `STRIP_MAX_AGE_DAYS = 2`, `PURGE_AFTER_DAYS = STRIP_MAX_AGE_DAYS + 1`,
+  `STALE_AFTER_DAYS = STRIP_MAX_AGE_DAYS` -- so widening the strip later is
+  one edit and the other two cannot be left behind. The spare purge day is a
+  margin so an evening run never deletes something still inside the window.
+- `NewsSource.window_days()` caps a feed's stored `max_age_days` at the strip
+  window. Capped in code rather than rewritten into the rows: the per-feed
+  preference survives, and no existing source row had to be edited for the
+  change to take (it is not exposed in the console either way).
+- `purge_old()` matches on `source_ref` **or** a non-blank `external_id`.
+  `source_ref` is SET_NULL, so deleting a noisy feed used to leave its stories
+  behind as orphans nothing would ever clean up. Only the fetcher writes
+  `external_id`, so it still identifies them once the feed is gone.
+- `fetch_news` purges even when every source is switched off, which is exactly
+  when old stories would otherwise sit on the dashboard forever.
 - Nothing unapproved ever reaches the strip, for anyone, superadmin included.
   The console reads `?scope=all`; the dashboard reads the strip.
 - Google ranks by relevance, not date, so `resolved_url()` appends `when:Nd`
-  from `max_age_days`. Without it a narrow query answers with its best matches
+  from `window_days()`. Without it a narrow query answers with its best matches
   going back years -- one real query returned results from 2013.
 - **Never truncate a feed link.** Google News article links are opaque encoded
   ids: in one real feed 13 of 39 were over 500 characters and the longest was
