@@ -59,6 +59,7 @@ urlpatterns = [
     path('api/insurance/',   include('insurance.urls')),
     path('api/attendance/',  include('attendance.urls')),
     path('api/manpower/',    include('manpower.urls')),
+    path('api/nominations/', include('nominations.urls')),
     # Before the catch-all below: see no_media.
     re_path(r'^media/(?P<path>policies/.*)$', no_media),
     # Chat attachments are read through chat.views.AttachmentView, which

@@ -68,6 +68,7 @@ INSTALLED_APPS = [
     'insurance',
     'attendance',
     'manpower',
+    'nominations',
 ]
 
 MIDDLEWARE = [

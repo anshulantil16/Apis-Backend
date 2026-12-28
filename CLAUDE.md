@@ -1642,3 +1642,24 @@ how extra people are granted** — it demands a reason, logs the old value besid
 the new one, and leaves `adds_up` false rather than tidying a row that no longer
 reconciles. `Requisition.priority` and `shift` are new and carry the paper
 slip's own two questions.
+
+## Nominations (`nominations/`) - every employee, the eight values
+
+`/api/nominations/me/` (GET the form, PUT the month's set),
+`/people/?q=` (active directory, never yourself, 20 at most),
+`/results/?month=` and `/results/download/` (.xlsx, two sheets).
+
+- **The form is open to every signed-in employee, with no AppKey** (like
+  Wishes); the frontend's `mayOpen` lets `'nominations'` through for that
+  reason. **The results are granted**: `AppKey.NOMINATIONS_RESULTS`, or a
+  superadmin - they say who nominated whom.
+- The rules live in `nominations/models.py` and the server is the authority:
+  **2 to 6 colleagues** a month (`MIN_NOMINEES` / `MAX_NOMINEES`), **1 to 4
+  values** each (`MAX_VALUES`) from the 8 in `VALUES` (UPLIFT + Commitment +
+  Creativity), nobody twice (unique constraint per month), **never
+  yourself**, only active directory people.
+- A month is the IST calendar month (`'YYYY-MM'`); only the current one can
+  be edited, and **saving replaces the month's whole set** in one transaction.
+- Migration `nominations/0001` depends on `accounts/0023_wish` **by hand**:
+  the generator on one laptop picked an untracked local accounts migration,
+  which QA does not have. Check that dependency if it is ever regenerated.

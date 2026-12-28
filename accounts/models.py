@@ -72,6 +72,9 @@ class AppKey(models.TextChoices):
     # Who signs in to the intranet, day by day. A superadmin always has it;
     # anyone else only when granted (accounts/views.py AdminLoginStatsView).
     SIGN_INS       = 'sign-ins',       'Sign-ins'
+    # Everybody's value nominations, counted (nominations/views.py). The form
+    # itself is open to every employee and needs no grant; this is the results.
+    NOMINATIONS_RESULTS = 'nominations-results', 'Nominations - results'
 
 
 # A grant that also opens another tool: full access to the NPD tracker is no
