@@ -65,7 +65,7 @@ def sync_from_directory(fy=FY):
     sheet_codes = set(
         RosterEntry.objects.filter(fy=fy)
         .exclude(source=RosterEntry.DIRECTORY)
-        .exclude(code='').values_list('code', flat=True))
+        .exclude(code=None).exclude(code='').values_list('code', flat=True))
 
     seen, unmatched, written = set(), {}, 0
     for u in PortalUser.objects.filter(is_active=True):
@@ -237,7 +237,7 @@ def conflicts(fy=FY):
     human can look.
     """
     sheet = {r.code: r for r in RosterEntry.objects.filter(fy=fy, source=RosterEntry.SHEET)
-             .exclude(code='').select_related('department')}
+             .exclude(code=None).exclude(code='').select_related('department')}
     if not sheet:
         return []
     out = []

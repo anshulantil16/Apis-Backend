@@ -50,6 +50,11 @@ The ones that bite:
 - **Indexed columns** cannot exceed MySQL's utf8mb4 key limit of 3072 bytes,
   i.e. 768 characters. SQLite has no such limit. If a value must be long and
   looked up, store a hash and index that.
+- **A conditional `UniqueConstraint` is silently not created on MySQL.**
+  `models.W036` says so during `migrate` and the migration applies anyway, so
+  the index exists on a developer's SQLite and nowhere else -- `manpowerplan`
+  shipped one and found out on QA. Express the exception with a nullable column
+  instead (NULL is distinct to a unique index everywhere), never a `condition`.
 - **Widening is always safe**; it is only shrinking that needs the two-step.
 
 ## The clock
@@ -1577,9 +1582,19 @@ nothing moves. Which of the two is right depends on what changed and when.
   account: the workbook is a transcription of a scan and this is a colleague's
   name. `nameConfirmed` is true only where the directory confirms it or
   somebody ticked it.
-- **The unique constraint on `(fy, code)` is conditional on a non-blank code.**
-  The Filling list carries three Pooja and two Rekha with no codes at all, and
-  an unconditional constraint would refuse four of them.
+- **A code-less row carries `NULL`, not a blank, and that is load-bearing.**
+  The Filling list has three Pooja and two Rekha with no codes at all, so
+  `(fy, code)` has to let several of them through. It shipped in `0005` as
+  `UniqueConstraint(..., condition=~Q(code=''))` and **MySQL silently did not
+  build it** -- applying it on QA printed `models.W036: MySQL does not support
+  unique constraints with conditions. A constraint won't be created.` The
+  protection existed on SQLite here and on neither server, and the local test
+  proving a code could not be used twice was proving something about SQLite.
+  `0006` drops the condition and makes the column nullable: NULL is distinct to
+  a unique index on every backend. `tests_roster.py` now asserts that **no
+  constraint on this model is conditional**, which is the only part of it a
+  developer machine can check. Add this to the MySQL/SQLite list above:
+  **a conditional constraint is not an error on MySQL, it is a no-op.**
 - `import_roster` **refuses a row whose department matches nothing** and prints
   the spelling with a count — filing forty people under the nearest name is the
   one failure this tool exists to make visible. Same for a row with neither a

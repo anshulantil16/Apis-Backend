@@ -81,11 +81,21 @@ class RosterSourcesTests(TestCase):
 
     def test_two_code_less_people_may_share_a_name(self):
         """The Filling list carries three Pooja and two Rekha with no codes.
-        The unique constraint is conditional precisely so they all fit."""
+        They carry NULL, and every NULL is distinct to a unique index."""
         for sub in ('Line 1', 'Line 2'):
             RosterEntry.objects.create(fy=FY, department=self.dept, sub_dept=sub,
-                                       code='', name='Pooja', source=RosterEntry.SHEET)
+                                       code=None, name='Pooja', source=RosterEntry.SHEET)
         self.assertEqual(RosterEntry.objects.filter(name='Pooja').count(), 2)
+
+    def test_the_unique_index_is_one_MySQL_will_actually_build(self):
+        """0005 shipped it as `condition=~Q(code='')` and MySQL answered
+        `W036, a constraint won't be created` -- so it guarded SQLite here and
+        nothing on either server. A conditional constraint on this model is
+        therefore a bug whatever it says, and that is what this pins: the
+        thing a local test run cannot otherwise notice."""
+        for c in RosterEntry._meta.constraints:
+            self.assertIsNone(getattr(c, 'condition', None),
+                              f'{c.name} is conditional, which MySQL silently ignores')
 
     def test_a_code_is_still_only_allowed_once_in_a_year(self):
         RosterEntry.objects.create(fy=FY, department=self.dept, code='RK00400',

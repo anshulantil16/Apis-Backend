@@ -482,9 +482,12 @@ class RosterEntry(models.Model):
     sub_dept = models.CharField(max_length=120, blank=True)
 
     # The employee code as the source gives it. Indexed because every join
-    # this table exists for -- directory, punch feed, the other sheet -- is
-    # on the code. Blank is allowed: a few sheet rows have a name and no code.
-    code = models.CharField(max_length=40, blank=True, db_index=True)
+    # this table exists for -- directory, punch feed, the other sheet -- is on
+    # the code. **NULL, not blank, where there is no code**, and that is not a
+    # style choice: a few sheet rows carry a name and nothing else, and NULL is
+    # the only way to let those rows past a unique index that MySQL will
+    # actually build. See the constraint below.
+    code = models.CharField(max_length=40, blank=True, null=True, db_index=True)
     name = models.CharField(max_length=200, blank=True)
     designation = models.CharField(max_length=120, blank=True)
     roll = models.CharField(max_length=4, choices=ROLLS, default=ON_ROLL)
@@ -503,11 +506,20 @@ class RosterEntry(models.Model):
         ordering = ['department__name', 'sub_dept', 'name']
         indexes = [models.Index(fields=['fy', 'department'])]
         constraints = [
-            # Only where there IS a code. Two sheet rows with no code and the
-            # same first name are two different people often enough -- see
-            # the Filling list, which has three Pooja and two Rekha.
-            models.UniqueConstraint(fields=['fy', 'code'], condition=~models.Q(code=''),
-                                    name='mpp_roster_code_once'),
+            # One code, once a year. A code-less row carries NULL and every
+            # NULL is distinct to a unique index, so the three Pooja and two
+            # Rekha on the Filling list all fit -- which is the whole reason
+            # the field is nullable.
+            #
+            # **This was a conditional constraint (`condition=~Q(code='')`)
+            # and MySQL silently did not build it.** QA said so on the way in:
+            # `models.W036, MySQL does not support unique constraints with
+            # conditions. A constraint won't be created.` It worked on SQLite
+            # here and protected nothing on either server, which is the worst
+            # shape this class of bug comes in -- a green local test run
+            # standing in for a constraint that does not exist in production.
+            # NULL does the same job and is built everywhere.
+            models.UniqueConstraint(fields=['fy', 'code'], name='mpp_roster_code_once'),
         ]
 
     def __str__(self):

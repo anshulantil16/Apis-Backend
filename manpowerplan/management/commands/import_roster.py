@@ -179,6 +179,7 @@ class Command(BaseCommand):
                     # confirmed at read time where the code is in the
                     # directory, and otherwise it is not confirmed at all.
                     'name_confirmed': False,
+                    'code': r['code'] or None,
                 }
                 if r['code']:
                     _, new = RosterEntry.objects.update_or_create(
@@ -186,9 +187,12 @@ class Command(BaseCommand):
                 else:
                     # No code, so nothing to match on: a second run would
                     # duplicate. Matched on name within the sub-department
-                    # instead, which is the best this row allows.
+                    # instead, which is the best this row allows. The code is
+                    # NULL rather than blank -- every NULL is distinct to the
+                    # unique index, which is what lets the three code-less
+                    # Pooja on the Filling list coexist.
                     _, new = RosterEntry.objects.update_or_create(
-                        fy=fy, code='', name=r['name'],
+                        fy=fy, code=None, name=r['name'],
                         department=r['department'], sub_dept=r['sub_dept'],
                         defaults=values)
                 made += 1 if new else 0
