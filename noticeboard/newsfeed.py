@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone as dt_timezone
 from xml.etree import ElementTree
 
 import requests
+from django.db import models
 from django.utils import timezone
 
 from .models import NewsItem, NewsSource
@@ -246,7 +247,7 @@ def fetch_source(source):
         # Newest first, so a capped run takes the latest rather than whatever
         # order the publisher happened to serve.
         entries.sort(key=lambda e: e['date'], reverse=True)
-        oldest_wanted = timezone.localdate() - timedelta(days=source.max_age_days)
+        oldest_wanted = timezone.localdate() - timedelta(days=source.window_days())
 
         for e in entries:
             if added >= source.max_per_run:
@@ -321,15 +322,22 @@ def fetch_source(source):
 def purge_old():
     """Delete fetched stories past NewsItem.PURGE_AFTER_DAYS.
 
-    Nobody is going to look up what a feed carried three months ago, and a
-    table that only grows is a table that eventually needs explaining. Pinned
-    stories stay, and so does anything written by hand -- that is somebody's
-    own work and no feed can bring it back.
+    Nobody is going to look up what a feed carried last week, and a table that
+    only grows is a table that eventually needs explaining. Pinned stories
+    stay, and so does anything written by hand -- that is somebody's own work
+    and no feed can bring it back.
+
+    "Fetched" is two conditions, not one. A story normally points at the
+    source that brought it in, but that foreign key is SET_NULL, so deleting a
+    noisy feed used to leave its stories behind as orphans that nothing would
+    ever clean up -- a row with no source to blame and no hand to claim it.
+    `external_id` is written only by this module, so a non-blank one says the
+    story was fetched even after its feed is gone.
     """
     cutoff = timezone.localdate() - timedelta(days=NewsItem.PURGE_AFTER_DAYS)
     gone, _ = (NewsItem.objects
-               .filter(source_ref__isnull=False, pinned=False,
-                       published_on__lt=cutoff)
+               .filter(models.Q(source_ref__isnull=False) | ~models.Q(external_id=''))
+               .filter(pinned=False, published_on__lt=cutoff)
                .delete())
     return gone
 

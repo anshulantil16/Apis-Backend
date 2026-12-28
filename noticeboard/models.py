@@ -168,23 +168,31 @@ class NewsItem(ModeratedContent):
         ('products',       'Products'),
     ]
 
-    # A strip headed "latest updates" that has not moved in a fortnight is
-    # worse than no strip. This is what the console measures itself against.
-    STALE_AFTER_DAYS = 14
-
-    # How old a story may be and still appear on the dashboard strip. Without
-    # this, approved stories pile up forever and the strip slowly fills with
-    # things that were news last quarter -- the point of the strip is that it
-    # is current, and nothing should have to be taken down by hand for that to
-    # stay true. A pinned story ignores this: pinning is how somebody says
-    # "keep this up regardless".
-    STRIP_MAX_AGE_DAYS = 30
+    # How old a story may be and still appear on the dashboard strip: today
+    # and yesterday, nothing further back. A month was too generous in
+    # practice -- the strip filled with pieces from last quarter under the
+    # words "latest updates", which is the one thing it must never say
+    # falsely. Two days is a real daily-news window: if a story is worth
+    # reading it is worth reading now, and if nothing came in today the strip
+    # shows yesterday rather than inventing freshness. A pinned story ignores
+    # this: pinning is how somebody says "keep this up regardless".
+    STRIP_MAX_AGE_DAYS = 2
 
     # Fetched stories older than this are deleted outright on the next run.
-    # They are not history -- nobody is going to look up what a feed carried
-    # three months ago -- and the table should not grow without limit. Anything
-    # written by hand is never purged; that is somebody's own work.
-    PURGE_AFTER_DAYS = 90
+    # Derived from the strip window rather than set on its own, so the two
+    # cannot drift apart: once a story can no longer be shown anywhere, there
+    # is nothing left for it to do but take up a row. The spare day is a
+    # margin -- a late-evening run and a timezone should never delete
+    # something that is still inside the window. Anything written by hand is
+    # never purged; that is somebody's own work.
+    PURGE_AFTER_DAYS = STRIP_MAX_AGE_DAYS + 1
+
+    # A strip headed "latest updates" whose newest story is older than this
+    # is worse than no strip, and this is what the console measures itself
+    # against. It tracks the strip window rather than standing apart from it:
+    # once nothing over two days old is on the strip at all, a warning that
+    # fires at a fortnight is a warning that can never fire.
+    STALE_AFTER_DAYS = STRIP_MAX_AGE_DAYS
 
     title    = models.CharField(max_length=200)
     summary  = models.TextField(max_length=600)
@@ -335,6 +343,18 @@ class NewsSource(models.Model):
     def __str__(self):
         return self.name
 
+    def window_days(self):
+        """How far back this feed may reach, in days.
+
+        The stored `max_age_days` is a per-feed preference, but it can never
+        buy a story more time than the strip will give it: anything older than
+        NewsItem.STRIP_MAX_AGE_DAYS is fetched, shown nowhere, and deleted on
+        the next run. Capping here rather than rewriting every source row
+        keeps the preference intact if the strip window is ever widened again,
+        and means no existing row has to be touched to make the change take.
+        """
+        return max(1, min(self.max_age_days, NewsItem.STRIP_MAX_AGE_DAYS))
+
     def resolved_url(self):
         """The address actually fetched.
 
@@ -354,7 +374,7 @@ class NewsSource(models.Model):
             from urllib.parse import quote_plus
             q = self.query
             if 'when:' not in q.lower():
-                q = f'{q} when:{self.max_age_days}d'
+                q = f'{q} when:{self.window_days()}d'
             return ('https://news.google.com/rss/search'
                     f'?q={quote_plus(q)}&hl=en-IN&gl=IN&ceid=IN:en')
         return self.feed_url

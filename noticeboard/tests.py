@@ -643,11 +643,24 @@ class AskingGoogleForNews(TestCase):
         one real query returned results from 2013 and nothing inside a
         fortnight."""
         s = NewsSource(kind='google_news', query='honey India', max_age_days=14)
-        self.assertIn('when%3A14d', s.resolved_url())
+        self.assertIn('when%3A', s.resolved_url())
 
     def test_the_window_follows_the_setting(self):
+        s = NewsSource(kind='google_news', query='honey India', max_age_days=1)
+        self.assertIn('when%3A1d', s.resolved_url())
+
+    def test_a_feed_cannot_ask_for_more_than_the_strip_will_show(self):
+        """A story older than the strip window is fetched, shown nowhere and
+        deleted on the next run -- so there is no point asking for it."""
         s = NewsSource(kind='google_news', query='honey India', max_age_days=30)
-        self.assertIn('when%3A30d', s.resolved_url())
+        self.assertEqual(s.window_days(), NewsItem.STRIP_MAX_AGE_DAYS)
+        self.assertIn(f'when%3A{NewsItem.STRIP_MAX_AGE_DAYS}d', s.resolved_url())
+
+    def test_the_stored_preference_is_left_alone(self):
+        """Capped in code, not rewritten in the table: widening the strip
+        again should not need every source row edited back."""
+        s = NewsSource(kind='google_news', query='honey India', max_age_days=30)
+        self.assertEqual(s.max_age_days, 30)
 
     def test_a_query_that_says_it_itself_is_left_alone(self):
         s = NewsSource(kind='google_news', query='honey when:3d', max_age_days=14)
@@ -856,7 +869,25 @@ class TidyingUpAfterwards(TestCase):
 
     def test_a_recent_one_is_left_alone(self):
         from noticeboard.newsfeed import purge_old
-        self.fetched(5)
+        self.fetched(1)
+        purge_old()
+        self.assertEqual(NewsItem.objects.count(), 1)
+
+    def test_an_orphan_from_a_deleted_feed_is_removed_too(self):
+        """source_ref is SET_NULL, so deleting a noisy feed used to leave its
+        stories behind with nothing left to ever clean them up. external_id
+        is written only by the fetcher, so it still says where they came
+        from."""
+        from noticeboard.newsfeed import purge_old
+        self.fetched(NewsItem.PURGE_AFTER_DAYS + 10, external_id='a' * 64)
+        self.src.delete()
+        self.assertEqual(NewsItem.objects.count(), 1)
+        purge_old()
+        self.assertEqual(NewsItem.objects.count(), 0)
+
+    def test_the_purge_window_never_eats_what_the_strip_still_shows(self):
+        from noticeboard.newsfeed import purge_old
+        self.fetched(NewsItem.STRIP_MAX_AGE_DAYS)
         purge_old()
         self.assertEqual(NewsItem.objects.count(), 1)
 
