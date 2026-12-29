@@ -10,4 +10,5 @@ urlpatterns = [
     path('people/<int:pk>/', views.PersonIdCardView.as_view()),
     path('people/<int:pk>/photo/', views.PersonIdCardPhotoView.as_view()),
     path('directory/', views.DirectorySearchView.as_view()),
+    path('reset/', views.IdCardsResetView.as_view()),
 ]

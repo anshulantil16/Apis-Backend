@@ -1887,6 +1887,11 @@ code**. Any signed-in employee; deliberately no AppKey (like Wishes).
   for both) and returns an .xlsx of every matching card, **not capped** at
   1,000, with each photo embedded in the first column; the filename carries
   the date range (`Identity-Cards_<from>_to_<to>.xlsx`).
+- **Reset** (`POST /api/idcard/reset/`, `{"confirm": "RESET"}`) deletes
+  **every** `IdCardDetails` row - photos and entered details, complete or
+  not - so everybody starts again. **Super admin only** (the tool grant is
+  not enough); `all/` says `canReset`. Directory data is untouched; the
+  counts go to the activity log. Cannot be undone.
 - Migration `idcard/0001` depends on `accounts/0023_wish` **by hand**: the
   generator picked the untracked local `0024_npd_manager`, which would fail
   on QA. Check that dependency again if it is ever regenerated.

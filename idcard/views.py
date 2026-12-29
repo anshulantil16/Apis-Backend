@@ -29,12 +29,14 @@ import re
 from datetime import date, timedelta
 
 from django.core.cache import cache
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework.response import Response
 
 from accounts.auth import SessionRequiredAPIView, require_app, require_user
 from accounts.models import AppKey
+from accounts.moderation import log_activity
 from config.tz import ist_day_start
 
 from .models import IdCardDetails
@@ -253,7 +255,7 @@ def _filtered(q):
 
 class AllIdCardsView(SessionRequiredAPIView):
     def get(self, request):
-        _user, err = require_app(request, AppKey.IDENTITY_CARDS)
+        user, err = require_app(request, AppKey.IDENTITY_CARDS)
         if err:
             return err
         ready, waiting, _start, _end = _filtered(request.query_params)
@@ -280,7 +282,35 @@ class AllIdCardsView(SessionRequiredAPIView):
             'counts': {'cards': total, 'incomplete': waiting},
             'firstDay': timezone.localtime(first).date().isoformat() if first else None,
             'today': timezone.localdate().isoformat(),
+            'canReset': bool(user.is_superadmin),
         })
+
+
+RESET_WORD = 'RESET'
+
+
+class IdCardsResetView(SessionRequiredAPIView):
+    """POST /api/idcard/reset/ {"confirm": "RESET"} - delete EVERY saved ID
+    card (photo, blood group, numbers), complete or not, so everybody starts
+    again. Super admin only. Directory data (name, code, DOJ...) is not
+    touched. Cannot be undone; the counts go to the activity log."""
+
+    def post(self, request):
+        user, err = require_app(request, AppKey.IDENTITY_CARDS)
+        if err:
+            return err
+        if not user.is_superadmin:
+            return Response({'error': 'Only a super admin can reset the identity cards.'}, status=403)
+        if str(request.data.get('confirm') or '').strip().upper() != RESET_WORD:
+            return Response({'error': f'Type {RESET_WORD} to confirm.'}, status=400)
+        with transaction.atomic():
+            qs = IdCardDetails.objects.all()
+            cards = qs.count()
+            photos = qs.exclude(photo__isnull=True).exclude(photo=b'').count()
+            qs.delete()
+        log_activity(user, 'deleted', user, summary=f'Identity cards reset: {cards} cards, {photos} photos removed',
+                     detail={'cards': cards, 'photos': photos}, request=request)
+        return Response({'removed': {'cards': cards, 'photos': photos}})
 
 
 def _dmy(d):

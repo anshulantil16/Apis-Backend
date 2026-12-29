@@ -174,3 +174,19 @@ class IdentityCardsToolTests(TestCase):
         # the employee sees what HR made, on their own card
         mine = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(e)}'}
         self.assertEqual(self.client.get('/api/idcard/me/', **mine).json()['emergencyMobile'], '9000000005')
+
+    def test_reset_is_super_admin_only_and_needs_the_word(self):
+        url = '/api/idcard/reset/'
+        self.assertFalse(self.get().json()['canReset'])
+        r = self.client.post(url, {'confirm': 'RESET'}, content_type='application/json', **self.auth)
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(IdCardDetails.objects.count(), 4)
+        boss = PortalUser.objects.create(employee_code='SA0001', email='sa@example.com', name='Boss', is_superadmin=True)
+        sa = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(boss)}'}
+        self.assertTrue(self.client.get('/api/idcard/all/', **sa).json()['canReset'])
+        r = self.client.post(url, {'confirm': 'yes'}, content_type='application/json', **sa)
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post(url, {'confirm': 'reset'}, content_type='application/json', **sa)
+        self.assertEqual(r.json()['removed'], {'cards': 4, 'photos': 3})
+        self.assertEqual(IdCardDetails.objects.count(), 0)
+        self.assertEqual(PortalUser.objects.filter(pk=self.a.pk).count(), 1)
