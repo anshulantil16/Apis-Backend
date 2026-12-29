@@ -1657,10 +1657,11 @@ the new one, and leaves `adds_up` false rather than tidying a row that no longer
 reconciles. `Requisition.priority` and `shift` are new and carry the paper
 slip's own two questions.
 
-## APIS UPLIFT Stars (`nominations/`) - every employee, the eight values
+## UPLIFT Stars (`nominations/`) - every employee, the eight values
 
-**The product is called APIS UPLIFT Stars.** It was "Nominations", and every
-string a user reads now says UPLIFT Stars -- the sidebar, the page, the
+**The product is called UPLIFT Stars**, with no "APIS" in front of it (asked
+for on 29-12-2026; it shipped as "APIS UPLIFT Stars" for one release). It was
+"Nominations", and every string a user reads now says UPLIFT Stars -- the sidebar, the page, the
 `AppKey.NOMINATIONS_RESULTS` label. The internal names deliberately do not:
 the Django app label `nominations`, every table it owns, the
 `/api/nominations/` routes, the `'nominations'` view id and the AppKey
@@ -1783,8 +1784,43 @@ learns no more than a reader of the screen. A reason names a colleague and
 says what they did in the nominator's own words; a resolution is a personal
 promise. Neither was ever part of what gets announced.
 
-The .xlsx (grant-only) has five sheets now: Value winners, Sales/HO/Plant
-Stars, By nominee, Every nomination (with the reasons), Resolutions.
+The .xlsx (grant-only) has five sheets: Value winners, Sales/HO/Plant Stars,
+By nominee, Every nomination (with the reasons), Resolutions. It downloads as
+`UPLIFT-Stars_<key>.xlsx` -- the **round key**, not the title, because a file
+is filed by something that sorts and is unique and a title can be blank or
+repeated.
+
+**Everything the grant is sent is also drawn on a screen.** The resolutions
+reached the browser and went nowhere for a release -- typed, sent, exported,
+and rendered by nothing, so the only way to read the list the March gift is
+decided from was to download the workbook. `ResolutionsPanel` on Results is
+that list now. Anything added to the payload owes itself the same check.
+
+### A text field holds text, never `str()` of what arrived
+
+`_text(v)` is the one coercion for `reason` and `resolution`: the value if it
+is a string, `''` otherwise. **Never `str(v)`.** Both fields are read by
+people -- a reason at the review, a resolution at the March town hall -- and
+both go into the .xlsx, and `str()` turns a JSON list, object or boolean into
+its Python repr and stores that. A resolution of `["x"]` was saved, with a
+200, as the five characters `['x']`; `true` was saved as `True`. Dropping to
+`''` then lands the resolution on the required check, which is the right
+answer. Found by auditing on 29-12-2026, not by a report.
+
+A nomination row must also **be** an object: `(row or {}).get('id')` only
+guards null, so a bare string or number in the list reached `.get` and raised
+an unhandled `AttributeError` -- a 500 where the answer is a 400. No page of
+ours sends either shape, which is exactly why the server has to be the one
+that refuses them.
+
+### Django admin covers all three tables
+
+`Nomination`, `Cycle` **and** `Resolution`. The last was missing for a
+release, which mattered more than the other two: a resolution is now required
+to send, the March gift is decided from the list, and the only other way to
+read one is the .xlsx or the results screen -- both behind the results grant.
+The snapshot columns are what is listed, because they are what the results
+and the Excel read.
 
 ### The endpoints
 

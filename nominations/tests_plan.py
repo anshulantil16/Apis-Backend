@@ -160,6 +160,37 @@ class ResolutionTests(Base):
         self.assertEqual(mine['resolution'], 'Mine')
 
 
+class MalformedBodyTests(Base):
+    """What the server does with a body no page of ours would ever send.
+
+    The page is not the authority and a malformed request is a refusal, not a
+    crash and not a Python repr stored as somebody's promise.
+    """
+
+    def test_a_row_that_is_not_an_object_is_refused_not_a_500(self):
+        for bad in ('abc', 7, 1.5, True, ['nested']):
+            r = self.send([bad, {'id': self.p[1].id, 'values': ['unity']}])
+            self.assertEqual(r.status_code, 400, bad)
+        self.assertFalse(Nomination.objects.filter(nominator=self.me).exists())
+
+    def test_a_reason_that_is_not_text_is_dropped_not_stringified(self):
+        """`str(v)` stored a JSON list as the characters ['a', 'b'] -- in a
+        field that gets read out at the review and exported to Excel."""
+        rows = self.pick(2)
+        rows[0]['reason'] = ['a', 'b']
+        self.assertEqual(self.send(rows).status_code, 200)
+        self.assertEqual(Nomination.objects.get(nominee=self.p[0]).reason, '')
+
+    def test_a_resolution_that_is_not_text_is_refused(self):
+        """Dropped to '' by `_text`, which the required check then refuses --
+        rather than storing "['x']" or "True" as their promise."""
+        for bad in (['x'], {'a': 1}, 999, True):
+            r = self.send(self.pick(2), resolution=bad)
+            self.assertEqual(r.status_code, 400, bad)
+        self.assertFalse(Resolution.objects.filter(user=self.me).exists())
+        self.assertFalse(Nomination.objects.filter(nominator=self.me).exists())
+
+
 class StarTests(Base):
     """'Winners: Sales, Head Office and Plant Stars.'"""
 
