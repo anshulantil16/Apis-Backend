@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from accounts.models import AppKey, PortalSession, PortalUser
 
-from .models import Cycle, Nomination
+from .models import Cycle, Nomination, Resolution, ResolutionAward
 from .views import results, this_month, value_winners
 
 BASE = '/api/nominations'
@@ -283,6 +283,73 @@ class ResetTests(Base):
             self.assertEqual(self.reset(user=user).status_code, 403)
             self.assertEqual(self.clear(self.me.pk, user=user).status_code, 403)
         self.assertEqual(Nomination.objects.count(), 5)
+
+    # ── Both steps, not one ──────────────────────────────────────────────
+    # Reported from use on 29-12-2026: "the resolution is not getting reset".
+
+    def take(self, user, text='A promise for the year.'):
+        return self.client.put(f'{BASE}/resolution/', {'join': True, 'text': text},
+                               content_type='application/json', **self.auth(user))
+
+    def test_reset_clears_the_resolutions_and_the_awards_too(self):
+        """Reset means the ROUND, not one of its steps. Leaving step 2 behind
+        made a wiped round read as nobody nominating and everybody having
+        promised, with the .xlsx still listing all of it."""
+        self.assertEqual(self.take(self.me).status_code, 200)
+        self.assertEqual(self.take(self.hr).status_code, 200)
+        self.client.post(f'{BASE}/cycles/award/', {'month': self.month, 'personId': self.me.pk},
+                         content_type='application/json', **self.auth(self.boss))
+        self.assertEqual(Resolution.objects.filter(month=self.month).count(), 2)
+        self.assertEqual(ResolutionAward.objects.filter(month=self.month).count(), 1)
+
+        r = self.reset()
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual((r.json()['resolutions'], r.json()['awards']), (2, 1))
+        self.assertFalse(Resolution.objects.filter(month=self.month).exists())
+        self.assertFalse(ResolutionAward.objects.filter(month=self.month).exists())
+        self.assertFalse(Nomination.objects.filter(month=self.month).exists())
+
+    def test_a_round_left_holding_only_resolutions_can_still_be_reset(self):
+        """The refusal counted nominations alone, so once those were gone the
+        rest could never be cleared -- it answered "nothing to delete" over a
+        full table. That is the other half of the same report."""
+        self.take(self.me)
+        Nomination.objects.filter(month=self.month).delete()
+        r = self.reset()
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()['resolutions'], 1)
+        self.assertFalse(Resolution.objects.filter(month=self.month).exists())
+
+    def test_the_setup_row_carries_both_counts_so_the_button_can_enable(self):
+        self.take(self.me)
+        Nomination.objects.filter(month=self.month).delete()
+        row = [c for c in self.client.get(f'{BASE}/cycles/', **self.auth(self.boss)).json()['cycles']
+               if c['month'] == self.month][0]
+        self.assertEqual(row['nominations'], 0)
+        self.assertEqual(row['resolutions'], 1)
+
+    def test_clearing_one_person_clears_both_their_steps(self):
+        """"They can send again" has to mean both sends. Cleared of their
+        nominations alone, somebody came back to a step 2 they could neither
+        change nor re-answer -- and could not even see, since step 2 is not
+        offered without nominations in the round."""
+        self.take(self.me)
+        self.take(self.hr)
+        r = self.clear(self.me.pk)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual((r.json()['cleared'], r.json()['resolutions']), (3, 1))
+        self.assertFalse(Resolution.objects.filter(month=self.month, user=self.me).exists())
+        # ...and nobody else's promise was touched.
+        self.assertTrue(Resolution.objects.filter(month=self.month, user=self.hr).exists())
+        # They can now do both steps over.
+        self.assertEqual(self.put(self.pick(2)).status_code, 200)
+        self.assertEqual(self.take(self.me, 'A second go.').status_code, 200)
+
+    def test_clearing_somebody_who_only_answered_step_two_still_works(self):
+        self.take(self.me)
+        Nomination.objects.filter(month=self.month, nominator=self.me).delete()
+        self.assertEqual(self.clear(self.me.pk).status_code, 200)
+        self.assertFalse(Resolution.objects.filter(user=self.me).exists())
 
     def test_an_empty_month_has_nothing_to_reset(self):
         self.assertEqual(

@@ -1,8 +1,9 @@
 """The launch plan's asks, and the SECOND step.
 
-From "UPLIFT Stars 2026 - Action Plan & Launch Kit": up to ten colleagues,
-one line on what each did, a resolution for the year ahead, and Sales / Head
-Office / Plant Stars beside the value winners.
+From "UPLIFT Stars 2026 - Action Plan & Launch Kit": several colleagues, one
+line on what each did, a resolution for the year ahead, and Sales / Head
+Office / Plant Stars beside the value winners. The ceiling itself is
+`MAX_NOMINEES` and has moved twice -- never write the number in a test.
 
 The resolution is its own step now, not a field on the nomination form --
 offered only once the nominations are in, answered yes or no, sent once of

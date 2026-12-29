@@ -792,6 +792,13 @@ def _cycle_row(c):
         'announcedAt': c.announced_at.isoformat() if c.announced_at else None,
         'announcedBy': c.announced_by_name,
         'nominations': Nomination.objects.filter(month=c.month).count(),
+        # Step 2's rows, counted separately so the Setup screen can enable
+        # Reset on a round whose nominations are already gone. Without these
+        # a round left holding only resolutions could not be cleaned up from
+        # the UI at all -- the button read "nothing to delete" over a table
+        # with forty rows in it.
+        'resolutions': Resolution.objects.filter(month=c.month).count(),
+        'awards': ResolutionAward.objects.filter(month=c.month).count(),
     }
 
 
@@ -893,12 +900,21 @@ def _not_while_announced(c, what):
 
 
 class ClearPersonView(SessionRequiredAPIView):
-    """Undo one employee's send, so they can nominate again.
+    """Undo one employee's round, so they can take part again.
 
-    Sending is once a month and there is no unlock anywhere else, so this is
-    the answer to the mis-click -- which, across ~690 people, happens. It
-    deletes that person's rows for the month and nothing else; their next
-    send is a fresh one.
+    Sending is once a round and there is no unlock anywhere else, so this is
+    the answer to the mis-click -- which, across ~690 people, happens.
+
+    **It clears BOTH steps, and it has to.** It cleared the nominations alone
+    at first, which was right when the resolution was a field on the same
+    form and wrong the moment it became a step with its own send-once lock:
+    a cleared person came back to a step 2 they could neither change nor
+    re-answer, and with no nominations in the round their own promise was not
+    even shown to them (`eligible` is false without them). "They can send
+    again" has to mean both sends or it is not true.
+
+    Their award goes with it for the same reason -- it is a statement about a
+    resolution that is being deleted.
     """
 
     def post(self, request):
@@ -922,14 +938,20 @@ class ClearPersonView(SessionRequiredAPIView):
         if person is None:
             return _err('That colleague is not on the directory.')
         rows = Nomination.objects.filter(month=month, nominator=person)
-        n = rows.count()
-        if not n:
+        rez = Resolution.objects.filter(month=month, user=person)
+        awards = ResolutionAward.objects.filter(month=month, user=person)
+        n, n_rez, n_awards = rows.count(), rez.count(), awards.count()
+        if not (n or n_rez or n_awards):
             return _err(f'{person.name} has not sent anything{_for(period_label(month))}.')
-        rows.delete()
+        with transaction.atomic():
+            awards.delete()
+            rez.delete()
+            rows.delete()
         log_activity(actor, 'deleted', obj=person, request=request,
-                     summary=f'Cleared {person.name}\'s {n} nominations for '
-                             f'{period_label(month) or month} so they can send again')
-        return Response({'cleared': n, 'person': _person(person), 'month': month})
+                     summary=f'Cleared {person.name}\'s round for {period_label(month) or month}: '
+                             f'{n} nominations and {n_rez} resolutions, so they can take part again')
+        return Response({'cleared': n, 'resolutions': n_rez, 'awards': n_awards,
+                         'person': _person(person), 'month': month})
 
 
 class ResolutionAwardView(SessionRequiredAPIView):
@@ -1002,12 +1024,26 @@ class ResolutionAwardView(SessionRequiredAPIView):
 
 
 class ResetCycleView(SessionRequiredAPIView):
-    """Delete every nomination in a month.
+    """Delete a round: every nomination, every resolution, every award.
 
     **The typed word is the guard**, the same shape as the NPD tracker's
     reset: this is not recoverable and a button somebody can reach by
     mis-aiming is not enough in front of it. The Cycle row itself is kept --
     its dates and its title are not the thing being thrown away.
+
+    **It used to delete the nominations only, and that was wrong.** Reported
+    from use on 29-12-2026: resetting a round left every resolution behind,
+    so the round read as nobody having nominated and forty people having
+    made promises, the .xlsx still listed all of them, and the award board
+    still named a winner for a round that had been emptied. Worse, the count
+    this view refuses on was the nomination count, so once the nominations
+    were gone the round could not be reset a second time to clear the rest --
+    it answered "nothing to delete" over two full tables.
+
+    So reset means the round, not one of its steps. The three deletes are in
+    one transaction and in dependency order (awards point at resolutions,
+    which are the thing the award is about), and the activity log records all
+    three figures rather than the one it used to.
     """
 
     def post(self, request):
@@ -1026,15 +1062,23 @@ class ResetCycleView(SessionRequiredAPIView):
             return shut
 
         rows = Nomination.objects.filter(month=month)
-        n = rows.count()
-        if not n:
+        rez = Resolution.objects.filter(month=month)
+        awards = ResolutionAward.objects.filter(month=month)
+        n, n_rez, n_awards = rows.count(), rez.count(), awards.count()
+        # Refuses only when ALL of it is empty. Counting nominations alone is
+        # what made a half-reset round impossible to finish clearing.
+        if not (n or n_rez or n_awards):
             return _err(f'There is nothing to delete{_in(period_label(month))}.')
         people = rows.values('nominator_id').distinct().count()
-        rows.delete()
+        with transaction.atomic():
+            awards.delete()     # they are about the resolutions below
+            rez.delete()
+            rows.delete()
         log_activity(actor, 'deleted', object_type='cycle', request=request,
-                     summary=f'RESET nominations for {period_label(month) or month}: deleted {n} '
-                             f'nominations sent by {people} colleagues')
-        return Response({'deleted': n, 'people': people, 'month': month})
+                     summary=f'RESET {period_label(month) or month}: deleted {n} nominations sent by '
+                             f'{people} colleagues, {n_rez} resolutions and {n_awards} awards')
+        return Response({'deleted': n, 'people': people, 'month': month,
+                         'resolutions': n_rez, 'awards': n_awards})
 
 
 def workbook(data):
