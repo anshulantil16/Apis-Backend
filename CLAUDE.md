@@ -1778,3 +1778,52 @@ each. Two rules:
   so all eight always render and "nobody yet" is visible.
 
 It is the first sheet of the .xlsx, because it is the announcement.
+
+### Sent once, and that is the whole rule
+
+The first `PUT me/` saves the set; every later one is refused with "You have
+already sent your nominations for <month>". `locked` on the form answer is
+the same fact, so the page renders read-only on exactly what the server
+enforces.
+
+It used to replace the month's set. A nomination is something somebody says
+about a colleague, not a draft they adjust as the month goes on — a set that
+can be rewritten until the last day is really only decided on the last day.
+
+**Already-sent beats every other refusal**, including the closed window: it
+is the answer about *them*, and telling somebody the month closed when the
+real answer is that they took part three weeks ago helps nobody.
+
+Two consequences worth holding on to:
+
+- **A refused send does not use up the go.** Too few colleagues, a missing
+  value, a stale directory row — none of those write anything, so the person
+  tries again. Only a 200 locks.
+- **A snapshot is written once and never rewritten**, which is the point of
+  it: the record is of what was true when somebody said it.
+- **There is no unlock.** Nothing in the tool can clear one person's
+  nominations; a mis-click is a Django-admin delete of their rows for that
+  month. The page confirms before sending, which is the only thing standing
+  between an employee and a one-way door.
+
+### `participation/` carries every person and what they sent
+
+Not a tick but the submission: each eligible person arrives with
+`submitted`, `sentAt` and `picks` (the colleagues and the values, read from
+the **snapshot**, so a closed month still reads correctly). One payload, and
+the screen filters it — a search can never disagree with the counts above
+it.
+
+### The picker browses names, not departments
+
+`GET people/?all=1` returns the whole active directory in one answer
+(`ALL_LIMIT`, a ceiling rather than a page) and the browser filters it.
+
+Two reasons it stopped being department-first: people think of a colleague
+by their **name**, and the HRMS department column is blank on enough records
+(29 head-office ones alone) that browsing by it quietly hid people.
+`departments/` is gone with it — the admin screen derives its own filter
+from the rows it already holds.
+
+`?q=` is kept for anything that wants the server to match, and still needs
+two letters.

@@ -66,15 +66,15 @@ class SnapshotTests(Base):
         self.assertEqual(row['person']['name'], 'Person 1')
         self.assertEqual(row['person']['department'], 'Sales')
 
-    def test_saving_again_refreshes_the_snapshot(self):
-        """Saving replaces the month's whole set, so the new rows are written
-        against the directory as it is now. A stale snapshot on a row somebody
-        just re-saved would be the wrong half of this trade."""
+    def test_the_snapshot_is_the_moment_it_was_sent_and_nothing_moves_it(self):
+        """Nominations are sent once, so a snapshot is written once and the
+        row is never rewritten afterwards. That is the point of it: the
+        record is of what was true when somebody said it."""
         self.put(self.pick(2))
         self.p[0].department = 'Engineering'
         self.p[0].save()
-        self.put(self.pick(2))
-        self.assertEqual(Nomination.objects.get(nominee=self.p[0]).nominee_department, 'Engineering')
+        self.assertEqual(self.put(self.pick(2)).status_code, 400)
+        self.assertEqual(Nomination.objects.get(nominee=self.p[0]).nominee_department, 'Sales')
 
     def test_results_fall_back_to_the_directory_where_a_column_is_blank(self):
         """A row saved before migration 0002 whose backfill found a blank
@@ -97,7 +97,27 @@ class ParticipationTests(Base):
         self.assertEqual(d['counts']['eligible'], 9)
         self.assertEqual(d['counts']['nominated'], 1)
         self.assertEqual(d['counts']['yetToNominate'], 8)
-        self.assertNotIn(self.me.pk, [p['id'] for p in d['yetTo']])
+        self.assertEqual(len(d['people']), 9)
+        mine = next(p for p in d['people'] if p['id'] == self.me.pk)
+        self.assertTrue(mine['submitted'])
+
+    def test_every_person_carries_what_they_sent(self):
+        """The admin screen shows the submission itself, not only a tick, so
+        'did Sahil nominate anybody' and 'who did he nominate' are one
+        answer and cannot disagree."""
+        self.put([{'id': self.p[0].id, 'values': ['unity', 'passion']},
+                  {'id': self.p[1].id, 'values': ['integrity']}])
+        mine = next(p for p in participation(self._month())['people'] if p['id'] == self.me.pk)
+        self.assertTrue(mine['sentAt'])
+        self.assertEqual([x['person']['name'] for x in mine['picks']], ['Person 1', 'Person 2'])
+        self.assertEqual(mine['picks'][0]['values'], ['unity', 'passion'])
+
+    def test_somebody_who_has_not_sent_carries_an_empty_list(self):
+        d = participation(self._month())
+        row = next(p for p in d['people'] if p['id'] == self.p[0].pk)
+        self.assertFalse(row['submitted'])
+        self.assertEqual(row['picks'], [])
+        self.assertIsNone(row['sentAt'])
 
     def test_somebody_with_no_email_is_counted_apart_never_chased(self):
         """They cannot sign in at all, so listing them as not having taken
@@ -107,7 +127,7 @@ class ParticipationTests(Base):
         d = participation(self._month())
         self.assertEqual(d['counts']['noEmail'], 1)
         self.assertEqual(d['counts']['eligible'], 9)
-        self.assertNotIn('No Address', [p['name'] for p in d['yetTo']])
+        self.assertNotIn('No Address', [p['name'] for p in d['people']])
 
     def test_being_nominated_is_not_taking_part(self):
         """Seven people are nominated and none of them nominated anybody. A
@@ -123,28 +143,26 @@ class ParticipationTests(Base):
 
 
 class PickerTests(Base):
-    def test_departments_are_listed_with_counts_and_exclude_me(self):
-        r = self.client.get(f'{BASE}/departments/', **self.auth(self.me))
+    """The picker browses names, not departments. People think of a
+    colleague by their name, and the department column is blank on enough
+    records that browsing it hid people."""
+
+    def test_all_returns_the_whole_directory_in_one_answer(self):
+        r = self.client.get(f'{BASE}/people/?all=1', **self.auth(self.me))
         self.assertEqual(r.status_code, 200)
-        by = {d['name']: d['count'] for d in r.json()}
-        self.assertEqual(by['Sales'], 7)
-        # 'Quality' is the caller's own department and they are its only member.
-        self.assertNotIn('Quality', by)
+        # Everyone active except the caller: hr and the seven others.
+        self.assertEqual(len(r.json()), 8)
+        self.assertEqual([p['name'] for p in r.json()], sorted(p['name'] for p in r.json()))
 
-    def test_a_department_can_be_browsed_without_typing_anything(self):
-        r = self.client.get(f'{BASE}/people/?department=Sales', **self.auth(self.me))
+    def test_it_never_returns_yourself(self):
+        names = [p['id'] for p in self.client.get(f'{BASE}/people/?all=1', **self.auth(self.me)).json()]
+        self.assertNotIn(self.me.pk, names)
+
+    def test_an_inactive_colleague_is_not_in_it(self):
+        PortalUser.objects.filter(pk=self.p[0].pk).update(is_active=False)
+        r = self.client.get(f'{BASE}/people/?all=1', **self.auth(self.me))
         self.assertEqual(len(r.json()), 7)
-
-    def test_browsing_still_never_returns_yourself(self):
-        PortalUser.objects.filter(pk=self.me.pk).update(department='Sales')
-        r = self.client.get(f'{BASE}/people/?department=Sales', **self.auth(self.me))
-        self.assertNotIn(self.me.pk, [p['id'] for p in r.json()])
 
     def test_a_bare_search_still_needs_two_letters(self):
         self.assertEqual(self.client.get(f'{BASE}/people/?q=P', **self.auth(self.me)).json(), [])
         self.assertTrue(self.client.get(f'{BASE}/people/?q=Person', **self.auth(self.me)).json())
-
-    def test_an_inactive_colleague_is_in_neither_list(self):
-        PortalUser.objects.filter(pk=self.p[0].pk).update(is_active=False)
-        r = self.client.get(f'{BASE}/people/?department=Sales', **self.auth(self.me))
-        self.assertEqual(len(r.json()), 6)

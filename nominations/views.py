@@ -2,8 +2,8 @@
 
   GET  /api/nominations/me/                 this month's form: values, rules, my picks
   PUT  /api/nominations/me/                 {nominations: [{id, values: [key, ...]}]}
-  GET  /api/nominations/people/?q=&department=   colleagues to pick from (never yourself)
-  GET  /api/nominations/departments/        the directory's departments, with head counts
+  GET  /api/nominations/people/?all=1       every colleague, for the picker (never yourself)
+  GET  /api/nominations/people/?q=           the same, searched
   GET  /api/nominations/results/?month=     everybody's picks, counted (granted)
   GET  /api/nominations/participation/?month=   who has nominated and who has not (granted)
   GET  /api/nominations/results/download/?month=   the results as .xlsx
@@ -30,8 +30,14 @@ published once, deliberately, by somebody who decided it was time.
 
 The rules are the server's, the page only mirrors them: 2 to 6 colleagues a
 month, each with 1 to 4 of the 8 values, nobody twice, never yourself, and
-only people currently on the directory. A month is the IST calendar month;
-the form edits the current one only, and saving replaces that month's set.
+only people currently on the directory. A month is the IST calendar month.
+
+**Sending is once per employee per month.** The first PUT saves the set and
+every later one is refused: a nomination is a thing somebody says about a
+colleague, not a draft they keep adjusting as the month goes on, and a set
+that can be rewritten until the last day is really only decided on the last
+day. The page confirms before sending for the same reason -- a lock with no
+confirmation in front of it is a trap rather than a rule.
 
 **The people come from `accounts.PortalUser`, which IS the HRMS master.** It
 is synced from HRMS with `EmpStatus: Active`, so there is no second roster to
@@ -59,10 +65,10 @@ from .models import (MAX_NOMINEES, MAX_VALUES, MIN_NOMINEES, VALUE_KEYS, VALUES,
                      Cycle, Nomination, snapshot)
 
 PEOPLE_LIMIT = 20
-# Browsing one department is a different question from searching by name: the
-# answer is a known, bounded list somebody reads to the end, so it is not cut
-# to twenty. The largest real department here is Filling & Packaging at ~100.
-BROWSE_LIMIT = 250
+# The whole directory in one answer, for a picker that filters in the
+# browser. A ceiling rather than a page: ~690 people today, and a number this
+# far above it exists only so an unbounded query can never be issued.
+ALL_LIMIT = 5000
 
 
 def this_month():
@@ -144,6 +150,9 @@ def _form(user):
         'values': VALUES, 'min': MIN_NOMINEES, 'max': MAX_NOMINEES, 'maxValues': MAX_VALUES,
         'nominations': [{'person': _person(n.nominee), 'values': n.values} for n in mine],
         'savedAt': saved.isoformat() if saved else None,
+        # Sent once, and that is the whole of it -- the page renders
+        # read-only on this and the PUT below refuses on the same fact.
+        'locked': bool(mine),
         'canSeeResults': user.can_open(AppKey.NOMINATIONS_RESULTS),
         # Every employee gets the Results tab once the month is announced,
         # and nothing else: the page asks the server again and the server
@@ -167,6 +176,14 @@ class MyNominationsView(SessionRequiredAPIView):
         if err:
             return err
         month = this_month()
+
+        # Already sent beats every other refusal: it is the one about THEM,
+        # and telling somebody the month has closed when the real answer is
+        # that they took part three weeks ago helps nobody.
+        if Nomination.objects.filter(month=month, nominator=user).exists():
+            return _err(f'You have already sent your nominations for {month_label(month)}. '
+                        f'They cannot be changed.')
+
         cycle = Cycle.for_month(month)
         if cycle is not None and not cycle.is_open():
             # The server is the authority on the window, not the page: a tab
@@ -202,6 +219,9 @@ class MyNominationsView(SessionRequiredAPIView):
         if len(people) != len(picks):
             return _err('One of those colleagues is not on the directory any more. Pick again.')
 
+        # Still atomic, and the delete stays: nothing should be able to leave
+        # half a set behind, and the guard above is the only thing making the
+        # delete a no-op. Belt and braces on a table nobody can correct.
         with transaction.atomic():
             Nomination.objects.filter(month=month, nominator=user).delete()
             Nomination.objects.bulk_create([
@@ -212,49 +232,37 @@ class MyNominationsView(SessionRequiredAPIView):
 
 
 class PeopleView(SessionRequiredAPIView):
-    """Colleagues to nominate: searched by name / code / department, or browsed
-    one department at a time. Always the live HRMS directory, always active
-    people, and never the caller themselves."""
+    """Colleagues to nominate. Always the live HRMS directory, always active
+    people, and never the caller themselves.
+
+    **`?all=1` returns the whole directory in one answer**, which is what the
+    picker uses. Seven hundred rows of name, code and designation is a small
+    payload fetched once, and filtering it in the browser makes picking a
+    colleague instant -- a debounced request per keystroke made choosing a
+    name feel like querying a database, which is not what somebody naming a
+    colleague is doing. `?q=` is kept for anything that wants the server to
+    do the matching.
+
+    This used to be browsable one department at a time. It is **by name
+    now**: people think of a colleague by their name, not by which department
+    HRMS files them under, and the department column is inconsistent enough
+    (29 head-office records are blank) that browsing it hid people.
+    """
 
     def get(self, request):
         user, err = require_user(request)
         if err:
             return err
         qs = PortalUser.objects.filter(is_active=True).exclude(pk=user.pk)
-        dept = (request.query_params.get('department') or '').strip()
+        if (request.query_params.get('all') or '') in ('1', 'true', 'yes'):
+            rows = qs.order_by('name')[:ALL_LIMIT]
+            return Response([_person(u) for u in rows])
         q = (request.query_params.get('q') or '').strip()
-        if dept:
-            qs = qs.filter(department__iexact=dept)
-            if q:
-                qs = qs.filter(Q(name__icontains=q) | Q(employee_code__icontains=q)
-                               | Q(designation__icontains=q))
-            limit = BROWSE_LIMIT
-        else:
-            if len(q) < 2:
-                return Response([])
-            qs = qs.filter(Q(name__icontains=q) | Q(employee_code__icontains=q)
-                           | Q(department__icontains=q) | Q(designation__icontains=q))
-            limit = PEOPLE_LIMIT
-        return Response([_person(u) for u in qs.order_by('name')[:limit]])
-
-
-class DepartmentsView(SessionRequiredAPIView):
-    """Every department on the directory with a head count, so the picker can
-    be browsed rather than only searched. Most people cannot spell the name of
-    a colleague two plants away, and a search box with nothing typed in it is
-    the one thing that makes a directory of 664 feel empty."""
-
-    def get(self, request):
-        user, err = require_user(request)
-        if err:
-            return err
-        counts = {}
-        for name in (PortalUser.objects.filter(is_active=True).exclude(pk=user.pk)
-                     .values_list('department', flat=True)):
-            key = (name or '').strip()
-            if key:
-                counts[key] = counts.get(key, 0) + 1
-        return Response([{'name': k, 'count': v} for k, v in sorted(counts.items())])
+        if len(q) < 2:
+            return Response([])
+        qs = qs.filter(Q(name__icontains=q) | Q(employee_code__icontains=q)
+                       | Q(designation__icontains=q))
+        return Response([_person(u) for u in qs.order_by('name')[:PEOPLE_LIMIT]])
 
 
 def _months():
@@ -332,8 +340,16 @@ def participation(month):
     sign in to the intranet to nominate anybody -- calling them non-starters
     would be a reminder list naming colleagues nobody can chase.
     """
-    done = set(Nomination.objects.filter(month=month).values_list('nominator_id', flat=True))
-    depts, no_email, yet_to = {}, 0, []
+    # What each person sent, grouped by who sent it. One query, read from the
+    # snapshot so a closed month still reads correctly.
+    sent = {}
+    for n in (Nomination.objects.filter(month=month)
+              .select_related('nominee').order_by('nominee_name')):
+        row = sent.setdefault(n.nominator_id, {'at': n.updated_at, 'picks': []})
+        row['picks'].append({'person': _snapshot_person(n), 'values': n.values})
+        row['at'] = max(row['at'], n.updated_at)
+
+    depts, no_email, people = {}, 0, []
     for u in PortalUser.objects.filter(is_active=True).order_by('name'):
         if not (u.email or '').strip():
             no_email += 1
@@ -341,20 +357,27 @@ def participation(month):
         key = (u.department or '').strip() or 'Not stated'
         d = depts.setdefault(key, {'department': key, 'people': 0, 'nominated': 0})
         d['people'] += 1
-        if u.pk in done:
+        mine = sent.get(u.pk)
+        if mine:
             d['nominated'] += 1
-        else:
-            yet_to.append(_person(u))
+        people.append({**_person(u), 'department': key,
+                       'submitted': bool(mine),
+                       'sentAt': mine['at'].isoformat() if mine else None,
+                       'picks': mine['picks'] if mine else []})
     for d in depts.values():
         d['share'] = round(d['nominated'] * 100 / d['people']) if d['people'] else 0
-    eligible = sum(d['people'] for d in depts.values())
+    eligible = len(people)
+    done = sum(1 for p in people if p['submitted'])
     return {
         'month': month, 'monthLabel': month_label(month), 'months': _months(),
-        'counts': {'eligible': eligible, 'nominated': len(done),
-                   'yetToNominate': len(yet_to), 'noEmail': no_email,
-                   'share': round(len(done) * 100 / eligible) if eligible else 0},
+        'counts': {'eligible': eligible, 'nominated': done,
+                   'yetToNominate': eligible - done, 'noEmail': no_email,
+                   'share': round(done * 100 / eligible) if eligible else 0},
         'departments': sorted(depts.values(), key=lambda d: (-d['share'], d['department'])),
-        'yetTo': yet_to,
+        # Everybody who can take part, submitted or not, each carrying what
+        # they sent. The screen filters this; it is not re-asked per filter,
+        # so a search cannot disagree with the counts above it.
+        'people': people,
     }
 
 

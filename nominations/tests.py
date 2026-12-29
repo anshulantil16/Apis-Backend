@@ -36,11 +36,37 @@ class NominationTests(TestCase):
         self.assertFalse(body['canSeeResults'])
 
     def test_two_to_six_colleagues(self):
+        """A refused send does not use up the one go, so the too-few and
+        too-many attempts can be followed by a real one."""
         self.assertEqual(self.put(self.pick(1)).status_code, 400)
         self.assertEqual(self.put(self.pick(7)).status_code, 400)
         self.assertEqual(self.put(self.pick(2)).status_code, 200)
-        self.assertEqual(self.put(self.pick(6)).status_code, 200)
-        self.assertEqual(Nomination.objects.filter(nominator=self.me).count(), 6)
+        self.assertEqual(Nomination.objects.filter(nominator=self.me).count(), 2)
+
+    def test_six_is_allowed(self):
+        other = PortalUser.objects.create(employee_code='E90', email='other@example.com', name='Other')
+        self.assertEqual(self.put(self.pick(6), user=other).status_code, 200)
+        self.assertEqual(Nomination.objects.filter(nominator=other).count(), 6)
+
+    def test_it_can_only_be_sent_once(self):
+        """It used to replace the month's set. A nomination is something you
+        say about a colleague, not a draft adjusted until the deadline, so
+        the second send is refused and the first one stands."""
+        self.assertEqual(self.put(self.pick(3)).status_code, 200)
+        again = self.put([{'id': self.p[5].id, 'values': ['passion']},
+                          {'id': self.p[6].id, 'values': ['passion']}])
+        self.assertEqual(again.status_code, 400)
+        self.assertIn('already sent', again.json()['error'])
+        self.assertEqual(sorted(Nomination.objects.values_list('nominee__name', flat=True)),
+                         ['Person 1', 'Person 2', 'Person 3'])
+
+    def test_the_form_says_it_is_locked(self):
+        body = self.client.get(f'{BASE}/me/', **self.auth(self.me)).json()
+        self.assertFalse(body['locked'])
+        self.put(self.pick(2))
+        body = self.client.get(f'{BASE}/me/', **self.auth(self.me)).json()
+        self.assertTrue(body['locked'])
+        self.assertEqual(len(body['nominations']), 2)
 
     def test_no_self_nomination_and_nobody_twice(self):
         r = self.put([{'id': self.me.id, 'values': ['unity']}] + self.pick(1))
@@ -58,12 +84,6 @@ class NominationTests(TestCase):
         r = self.put(self.pick(2, ('creativity', 'unity', 'integrity', 'commitment')))
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()['nominations'][0]['values'], ['unity', 'integrity', 'commitment', 'creativity'])
-
-    def test_saving_again_replaces_the_months_set(self):
-        self.put(self.pick(3))
-        self.put([{'id': self.p[5].id, 'values': ['passion']}, {'id': self.p[6].id, 'values': ['passion']}])
-        self.assertEqual(sorted(Nomination.objects.values_list('nominee__name', flat=True)),
-                         ['Person 6', 'Person 7'])
 
     def test_a_leaver_cannot_be_nominated(self):
         self.p[0].is_active = False
