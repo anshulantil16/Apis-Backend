@@ -7,7 +7,7 @@ what the results and the Excel read.
 """
 from django.contrib import admin
 
-from .models import Cycle, Nomination, Resolution
+from .models import Cycle, Nomination, Resolution, ResolutionAward
 
 
 @admin.register(Nomination)
@@ -40,8 +40,24 @@ class ResolutionAdmin(admin.ModelAdmin):
     town hall is decided from this list, and the only other way to read one is
     the .xlsx or the results screen, both behind the results grant.
     """
-    list_display = ('month', 'user_name', 'user_code', 'user_department', 'text', 'updated_at')
-    list_filter = ('month', 'user_department')
+    list_display = ('month', 'user_name', 'user_code', 'user_department', 'joined', 'text', 'updated_at')
+    list_filter = ('month', 'joined', 'user_department')
     search_fields = ('user_name', 'user_code', 'text')
     readonly_fields = ('created_at', 'updated_at')
     ordering = ('-month', 'user_name')
+
+
+@admin.register(ResolutionAward)
+class ResolutionAwardAdmin(admin.ModelAdmin):
+    """The second step's winner, as recorded after the town hall.
+
+    Read-only on purpose: `decided_by_name` is the point of the row and an
+    edit here would leave it naming whoever recorded the original. Correct
+    one from the tool's Setup screen, which rewrites that field and logs it.
+    """
+    list_display = ('month', 'user_name', 'user_code', 'resolution_text',
+                    'note', 'decided_by_name', 'decided_at')
+    list_filter = ('month',)
+    search_fields = ('user_name', 'user_code', 'resolution_text', 'note')
+    readonly_fields = ('decided_at',)
+    ordering = ('-month', 'id')

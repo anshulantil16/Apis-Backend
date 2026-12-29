@@ -179,8 +179,7 @@ class Cycle(models.Model):
 
 
 class Resolution(models.Model):
-    """One person's own promise for the year ahead, taken alongside their
-    nominations.
+    """One person's answer to the SECOND step: a promise for the year ahead.
 
     From the launch plan: "Everyone participating also takes one resolution
     for 2027. The one living to the resolution - be it personal or
@@ -195,22 +194,26 @@ class Resolution(models.Model):
     colleague happened to be saved first, and clearing one person's
     nominations (`cycles/clear/`) would throw their promise away with them.
 
-    **There is no "kept it" flag here and that is deliberate.** The gift is
-    decided at a town hall in March by people, not by a tick somebody could
-    set in a console; recording a judgement about whether a colleague lived
-    up to a personal promise is not something this tool should hold.
+    **A row here is an ANSWER, not necessarily a promise.** `joined` is what
+    they said when asked whether they wanted to take part in this step at
+    all; a declined row carries `joined=False` and blank `text`. Recording
+    the no is what stops the page asking the same question forever, and it
+    is what makes "answered" a different count from "took one" on the
+    participation screen -- a distinction the whole second step rests on.
 
-    **It is required to send, unlike the per-colleague reason.** The two
-    differ because one is a cost and the other is the point: a reason is one
-    of ten boxes and refusing a send over a blank one loses nominations,
-    while the resolution is half of what the plan asks of a participant and
-    an optional box at the foot of a long form is a box most people scroll
-    past. There is exactly one of these, it is about the person filling the
-    form, and nominating is the part they came for -- so that is the one
-    place the promise can be asked for and actually get written.
+    **A decline can be changed; a promise cannot.** Saying no is not a
+    one-way door -- somebody who said no in the morning and thought better
+    of it over lunch should be able to take one -- but a submitted promise
+    is sent once, exactly like the nominations. `locked` on the step's form
+    is `joined and text`, never the bare existence of a row.
 
-    So every row in this table has text in it. A round where somebody
-    nominated and left no resolution can only predate this rule.
+    **There is no "kept it" flag here and there must not be.** The gift is
+    decided at a town hall in March by people. What this app holds is
+    `ResolutionAward` below -- the decision those people made, written down,
+    with the person who wrote it down on the row. That is a minute of a
+    meeting, not a judgement the system formed about whether somebody lived
+    up to a private promise, and the difference is the whole reason the
+    award is its own table rather than a boolean on this one.
 
     The author is snapshotted for the same reason the nominations are: this
     is read and read out months later, and a rename or a leaver must not
@@ -219,7 +222,9 @@ class Resolution(models.Model):
     id = models.AutoField(primary_key=True)
     month = models.CharField(max_length=7, db_index=True)      # the round's key
     user = models.ForeignKey(PortalUser, on_delete=models.CASCADE, related_name='resolutions')
-    text = models.CharField(max_length=MAX_RESOLUTION)
+    # Blank where they were asked and said no; see the docstring.
+    text = models.CharField(max_length=MAX_RESOLUTION, blank=True)
+    joined = models.BooleanField(default=True)
     user_name = models.CharField(max_length=200, blank=True)
     user_code = models.CharField(max_length=50, blank=True)
     user_department = models.CharField(max_length=200, blank=True)
@@ -231,8 +236,57 @@ class Resolution(models.Model):
         constraints = [models.UniqueConstraint(fields=['month', 'user'],
                                                name='one_resolution_a_round')]
 
+    @property
+    def took_one(self):
+        """They are in the second step with something written down."""
+        return bool(self.joined and (self.text or '').strip())
+
     def __str__(self):
         return f'{self.month}: {self.user_name or self.user_id}'
+
+
+class ResolutionAward(models.Model):
+    """Who won the SECOND step, as decided by people at the town hall.
+
+    The first step's winners are counted -- most nominations for a value,
+    most in an office -- so `value_winners()` and `group_winners()` derive
+    them and nothing is stored. **The second step's winner cannot be
+    counted at all**: nobody votes on a colleague's personal promise and
+    there is no figure in this database that could rank one. It is a
+    judgement somebody makes out loud in March, so the only honest thing
+    this app can do is write it down afterwards and say who wrote it.
+
+    Hence a table rather than a flag on `Resolution`: this row is the
+    minute of a meeting (who, why, when, recorded by whom), not the system
+    deciding anything about anybody. A boolean called `kept_it` would have
+    been the other thing, and that is the line this keeps.
+
+    Several per round is allowed -- the plan says "a surprise gift" and a
+    town hall can easily name two people. Uniqueness is per person per
+    round, so the same colleague cannot be awarded twice.
+
+    The resolution's words are snapshotted beside the person's, because the
+    award is published and read out: it has to still say what they promised
+    even if the row it came from is ever cleared.
+    """
+    id = models.AutoField(primary_key=True)
+    month = models.CharField(max_length=7, db_index=True)
+    user = models.ForeignKey(PortalUser, on_delete=models.CASCADE, related_name='resolution_awards')
+    note = models.CharField(max_length=MAX_RESOLUTION, blank=True)   # why, in the admin's words
+    user_name = models.CharField(max_length=200, blank=True)
+    user_code = models.CharField(max_length=50, blank=True)
+    user_department = models.CharField(max_length=200, blank=True)
+    resolution_text = models.CharField(max_length=MAX_RESOLUTION, blank=True)
+    decided_at = models.DateTimeField(auto_now_add=True)
+    decided_by_name = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ['id']
+        constraints = [models.UniqueConstraint(fields=['month', 'user'],
+                                               name='one_award_a_person_a_round')]
+
+    def __str__(self):
+        return f'{self.month}: {self.user_name or self.user_id} (resolution award)'
 
 
 def resolution_snapshot(user):
