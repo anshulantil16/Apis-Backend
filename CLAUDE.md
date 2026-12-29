@@ -50,6 +50,11 @@ The ones that bite:
 - **Indexed columns** cannot exceed MySQL's utf8mb4 key limit of 3072 bytes,
   i.e. 768 characters. SQLite has no such limit. If a value must be long and
   looked up, store a hash and index that.
+- **A conditional `UniqueConstraint` is silently not created on MySQL.**
+  `models.W036` says so during `migrate` and the migration applies anyway, so
+  the index exists on a developer's SQLite and nowhere else -- `manpowerplan`
+  shipped one and found out on QA. Express the exception with a nullable column
+  instead (NULL is distinct to a unique index everywhere), never a `condition`.
 - **Widening is always safe**; it is only shrinking that needs the two-step.
 
 ## The clock
@@ -1120,37 +1125,51 @@ whose end date cannot be read is reported back, never guessed.
   CC'd person gets one copy rather than one per recipient. A test send never
   carries it, and an address already in the recipients is dropped from it.
 
-## The punch popup (`attendance/punch_today.py`) is a pilot, gated by department
+## The punch popup (`attendance/punch_today.py`) — now everyone, one switch
 
 `GET /api/attendance/my-punch/` answers the caller's **own** punch for today
 and when their 8 h 30 min ends. The employee code comes from the session, never
 from the request, and the upstream API key never reaches the browser or a log.
 
-**It is off unless the server asks for it.** `PUNCH_POPUP_ENABLED` defaults to
-off, so a server that says nothing serves nobody — deliberately that way round,
-because the server that says nothing is the live portal and this decides
-whether a popup lands in front of everyone who signs in. QA carries
-`PUNCH_POPUP_ENABLED=1`; the portal carries nothing until the pilot is signed
-off. The code therefore ships to both and runs on one.
+**It is off unless the server asks for it, and that switch outlived the
+pilot.** `PUNCH_POPUP_ENABLED` defaults to off, so a server that says nothing
+serves nobody — deliberately that way round, because this decides whether a
+popup lands in front of everyone who signs in and no deploy should opt a
+server in. **It is a per-server `.env` line, so opening the popup to everyone
+in code does nothing on a server that has not set it.** QA carries
+`PUNCH_POPUP_ENABLED=1`. The live portal needs the same line adding before
+anybody there sees the popup at all.
 
-**Where it is on, it serves Information Technology and People & Culture
-only.** The list is `PUNCH_DEPARTMENTS` in that module and it is the
-**only** copy — anyone else gets `403 {"allowed": false}` and the two frontend
-pieces render nothing at all for that. Do not add a second list in TypeScript:
-the browser cannot be the authority on who a feature is for, and two lists are
-how one of them goes stale.
+**The department pilot is over.** It ran for Information Technology and
+People & Culture, was tested, and was opened to **every employee** on
+29-12-2026. `PUNCH_DEPARTMENTS` is now an **empty frozenset, which the gate
+reads as "everybody"** — `may_see_punch` returns True for any department,
+including a blank one (29 head-office records have no department filled in and
+they are served too).
 
-Matching is deliberately tolerant. `PortalUser.department` holds whatever HRMS's
-own Department column says, which is **not** the canonical list in
-`pms/welcome_aboard.py` that People & Culture maintain for forms. `_dept_key()`
-lowercases, turns `&` into "and" and drops punctuation, so `IT`, `I.T.`,
-`Information Technology (IT)`, `HR`, `Human Resources` and `P&C` all land on a
-key in the set. It is an **exact match on that key, never a substring** — a
-substring rule let "Admin & Facilities" in as "Admin" and "IT Hardware Sales"
-in as "IT". Widening the pilot means adding keys here and nothing else.
+**Empty rather than deleted, and that is the point.** The pilot's spellings
+move to `PILOT_DEPARTMENTS`, which is still in the file and still tested.
+Narrowing the popup again — to one plant, to one shift — is then copying one
+name into `PUNCH_DEPARTMENTS`, not rewriting and re-testing a gate under
+whatever pressure made the narrowing necessary. A test pins that the gate
+still *works* when a set is put back, because a mechanism nothing exercises
+rots silently and the day somebody needs it they discover it never did.
 
-`HR` / `Human Resources` are in the set because the department was renamed to
-People & Culture and the HRMS column was not necessarily renamed with it.
+The spellings were the expensive part, which is why they are kept rather than
+thrown away. `PortalUser.department` holds whatever HRMS's own Department
+column says, which is **not** the canonical list in `pms/welcome_aboard.py`
+that People & Culture maintain for forms. `_dept_key()` lowercases, turns `&`
+into "and" and drops punctuation, so `IT`, `I.T.`, `Information Technology
+(IT)`, `HR`, `Human Resources` and `P&C` all land on one key. It is an
+**exact match on that key, never a substring** — a substring rule let "Admin &
+Facilities" in as "Admin" and "IT Hardware Sales" in as "IT", and the test
+still proves those near-misses stay out of the set. `HR` / `Human Resources`
+are in it because the department was renamed to People & Culture and the HRMS
+column was not necessarily renamed with it.
+
+**Still exactly one copy, and still not in TypeScript.** The browser cannot be
+the authority on who a feature is for. The two frontend pieces render nothing
+for a `403 {"allowed": false}` and that is the whole of their knowledge.
 
 A refused caller learns nothing about the attendance system — not even whether
 it is configured.
@@ -1277,6 +1296,12 @@ then loads it into the FSSAI reminder exactly as the page's upload does
   is the one check -- super admin or an HOD who still has the NPD grant.
 - **The NPD HOD can view and edit every product**, whoever it is assigned to
   (same as a super admin). An HOD's own updates still mail nobody.
+- **"NPD Tracker - full access"** (`AppKey.NPD_FULL`, ticked in the Admin
+  Console) makes `can_manage()` true: everything the HOD does except Reset
+  (`is_hod` only), and they are not an HOD, so their writes still mail the
+  HODs. It **implies `NPD_TRACKER`** through `accounts.models.IMPLIED_APPS`,
+  applied in `PortalUser.allowed_apps` (which `can_open()` now reads), so the
+  sign-in's list, the sidebar and every `require_app` agree on one tick.
 - **The HOD is mailed when the assigned person writes anything** on a product
   (update, stage details, brief) -- `npd/notify.py`, one mail per HOD, called
   after the save, never raises. **An HOD's own update mails nobody.** Sender
@@ -1320,3 +1345,553 @@ then loads it into the FSSAI reminder exactly as the page's upload does
   product with its updates and rights. **NPD HOD only** (`is_hod`) -- not
   super admins -- and the button shows only when the list says `canReset`.
   The HOD list is kept; the counts go to the activity log.
+- The HOD mail is **HTML with a plain-text copy** (`notify.build()`): the
+  stage name sits on the highlighted box with the note, then a details table.
+  `GET /api/npd/mail-preview/[?id=<update>][&format=text]` renders it, **only
+  where DEBUG is on** (404 on QA/Live, as it needs no sign-in).
+
+## Manpower Planning (`manpowerplan/`) — a signed budget, and requests past it
+
+A different tool from Plant Manpower (`manpower/`), which is the plants' daily
+*register* of hours worked. This one holds the **sanctioned headcount** and the
+requests to exceed it. Gated on `AppKey.MANPOWER_PLAN` (`'manpower-plan'`).
+
+**The sanctioned number is never edited by an approval.** A department's
+effective headcount is `BudgetLine.sanctioned` plus every approved
+`Requisition` covering the day asked about, computed in `effective_for()` and
+never written back. Writing it back would destroy the thing the budget is for
+— the signed figure still has to read 367 in March whatever happened in
+between — and would make a request impossible to withdraw or let expire.
+
+**The 2026-27 sheet is seeded in migration `0002` and reconciles six ways.**
+20 rows: on-roll staff 50, on-roll workers 33, contract workers 271, contract
+staff 6, upcoming 7, **total 367**. `seed.check_budget()` asserts all six plus
+every row's own columns, the migration refuses to seed if any of it fails, and
+a test proves `check_budget` catches a planted typo. Transcribing twenty rows
+by hand is the realistic failure here and no reviewer would catch it by eye.
+
+Two things on the paper are deliberately kept rather than tidied:
+
+- **Two rows carry a handwritten amendment that contradicts the print** (QC
+  and Boiler, both On-roll W). The **printed** figure is used, because that is
+  what the column totals add up to and what the HOD signed under; each row's
+  `note` says so and the screen prints it.
+- **HRMS lists BLOW MOULDING MACHINE twice** (`BBM`, `PBM`) and has **no
+  Operation department** though the budget has an Operation row. Both are
+  kept as they are — `OPS` is marked `in_hrms=False` and the screen says "not
+  in HRMS". Merging or inventing would hide a gap only HRMS can close.
+
+**The ladder is RM → HOD → Plant Head → HR** (`Requisition.LADDER`, the only
+place the order is written). All four `RequisitionStep` rows are created when
+the request is raised, so the whole ladder is visible from the first moment.
+
+- **A rung the raiser holds is `SKIPPED`, never `APPROVED`.** They did not
+  approve anything; they are simply not asked to approve their own request,
+  and the trail has to be able to say which of the two happened.
+- **A rung with nobody named blocks the request, and the form refuses to
+  raise one.** Better a refusal at the point of asking than a request parked
+  forever on an empty role, looking live. Removing the last holder of a rung
+  that has requests waiting on it is refused for the same reason.
+- **`may_act()` excludes super admins.** Approving headcount is a
+  line-management act and the intranet's administrator is not in that line.
+  They can see everything (so somebody can answer "where is this stuck") and
+  approve nothing.
+- Naming somebody as an approver **grants them the tool** (logged). An
+  approver who cannot open it can never approve.
+
+**The actual column is read, never stored, and says when it is incomplete**
+(`roster.py`). It comes from the punch feed, the same source as the punch
+popup. Three rules:
+
+- **A department the feed spells differently is counted as `unmatched`, never
+  guessed into the nearest one.** The list goes back with every answer and the
+  page prints it — a department quietly missing forty contract workers reads
+  exactly like one that is under strength.
+- **`key()` drops the connector rather than normalising it**: "Filling &
+  Packaging" and "Filling and Packaging" must produce the same key, and a
+  full stop is deleted rather than spaced so `I.T.` matches `IT`. Getting the
+  first wrong loses the 100-person Filling department.
+- **The directory fallback is marked `partial`.** Most of the 271 contract
+  workers have no intranet account, so a directory-sourced actual is not a
+  smaller number, it is a different question — the page says so.
+
+### Two questions, never one: the grant, then the rights (`manpowerplan/rights.py`)
+
+`AppKey.MANPOWER_PLAN` answers whether somebody may **open** the tool.
+`rights.rights_for(user)` answers what they may **do** inside it and **for which
+departments**. Every view asks both, in that order, through one helper
+(`views.Scoped.open(request, right)`) — so a new endpoint cannot be written that
+checks the grant and forgets the right; the two arrive in the same line or not
+at all.
+
+**A missing row fails closed.** Somebody with the tool and no `Access` row is a
+VIEWER over their own department — they read the plan and nothing else. Not "no
+access" (a person who was granted the tool is meant to use it) and emphatically
+not "whatever the last admin assumed". That closed default is what makes
+forgetting a row harmless, and it is what every person looks like on the day the
+tool is granted. **Deploying this does not widen anybody**, which is also why
+nobody can raise a request until somebody is made a Supervisor.
+
+The nine rights are named once in `rights.py` and the strings go to the browser,
+which draws screens from them: `view_plan`, `raise_request`, `view_people`,
+`view_attendance`, `view_analytics`, `manage_budget`, `manage_ladder`,
+`manage_access`, `export`. Six presets (`Access.LEVELS`) map onto them;
+`Access.overrides` is a per-person exception dict.
+
+- **Only the level is stored, not a flat list of rights.** Changing what
+  "Manager" means then reaches everybody who is one, instead of leaving a
+  hundred stale copies behind.
+- **An override can never grant `manage_access` or `manage_ladder`.**
+  `rights_for` strips both from anybody below ADMIN whatever the dict says — a
+  stale override must not be a second way to mint an administrator.
+- **Being named on the ladder is a floor, not a level.** Anybody with a
+  `DeptRole` row gets the Supervisor rights unioned in and their departments
+  added to scope; a plant-wide rung (Plant Head, HR) makes the scope the whole
+  plant. A request is about to land on their desk and an approver who cannot
+  open the plan cannot judge it. It only ever adds.
+- **A super admin gets every right and still cannot approve.** `may_act()`
+  excludes them on purpose. Both halves are needed: an administrator who cannot
+  see is useless, one who can sign for a plant head is a hole in the chain.
+- `scope=OWN` is matched from the text on the person's own HRMS record by the
+  same `key()` the headcount uses. **No match is no department** — never the
+  whole plant and never the first row in the list.
+
+**The scope narrows the queryset, not the screen.** `Rights.filter(qs)` is
+applied in the view; rows a person may not see never reach the browser. The
+**summary figures are computed over exactly the rows going back**, so a
+supervisor cannot read a plant-wide total off a scoped list — and the CSV
+export goes through the same `Rights.filter`, because a download button is the
+commonest way round a permission layer.
+
+### The workforce board (`manpowerplan/workforce.py`)
+
+One row per employee with today's punch, from the same feed as `roster.py` but
+cached shorter (a headcount changes when somebody joins; a punch changes all
+morning). **Two rights, not one:** `view_people` gets the roster,
+`view_attendance` adds the punch times — and where it is missing the time
+fields are **absent from the payload**, not blanked, because `?? ''` in a
+browser turns "you may not see this" into "they did not swipe", which is an
+accusation about a named colleague.
+
+- **Nothing is guessed from a time.** The feed either carries a shift column or
+  it does not; where it does not the shift reads "not in the feed". Lateness is
+  measured against the 09:30 general-shift start, so it is reported only for
+  people the feed says are on general shift — or for everybody when there is no
+  shift column, and then it is marked `lateAssumed` and the screen says so. A
+  21:50 punch on C shift is never called late.
+- Unmatched departments are kept with `departmentId: None` and counted, exactly
+  as in `roster.py`.
+- The directory fallback has no times at all, so `present` is `None` rather
+  than `False` and the whole answer is marked `partial`. Everybody reading as
+  absent would be the worse failure.
+
+### The ladder tells people now (`manpowerplan/notify.py`)
+
+The first version measured the problem and did not touch it: a request reached
+a rung, the holder of that rung learned nothing, and the Analytics screen grew
+a "sitting the longest" card about it. One short plain-text mail now goes out
+on every move, to the side the move is news for — the rung it landed on, the
+raiser when somebody signs, the people who were holding it when it is
+withdrawn, the raiser again when HR records a joiner.
+
+Same plumbing as `roompulse/notify.py` on purpose, and the same two rules:
+
+- **Called after the save and the `log_activity`, never before.** A mail about
+  a step that then failed to commit is worse than no mail.
+- **`_safe` wraps every entry point and SMTP sends on a thread.** Approving
+  headcount and telling somebody about it are two different jobs, and SMTP is
+  the one allowed to be unavailable. A plant head clearing eight requests does
+  not wait sixteen seconds for Gmail.
+- **Nobody is mailed about their own action.** Every function filters the
+  actor out of its own recipient list, so an HOD who also holds the RM rung
+  does not mail himself on the way past.
+- The mail carries the **justification and the dates**, not a "you have a
+  notification". An approver should be able to decide from the mail.
+
+`POST requisitions/<id>/remind/` is the part that does something about a
+request that has stopped moving: the raiser, or anybody plant-wide, nudges the
+rung holding it, and the mail says who asked. **`REMIND_COOLDOWN_HOURS` (12)
+is load-bearing** — a follow-up button with no cooldown is a way to mail a
+plant head eleven times in a morning, which is how a mail rule gets written and
+the whole tool stops being read. `canRemind` on the row is the same answer the
+endpoint gives, so the button is hidden rather than retried.
+
+### Expiry is a fact about today's date, never a status
+
+`Requisition.is_expired()` is approved **and** past `to_date`. There is no
+EXPIRED status and there must not be one: a stored status would need something
+to come along and change it, and nothing runs on a schedule here. The list
+filter `?status=expired` is therefore a date filter, and it excludes requests
+where everybody joined — an approval that ran out with the people hired is a
+finished job, not a loose end.
+
+`Requisition.filled_at` dates HR's record of a joiner, which is what makes
+"approved to joined" answerable at all. **It is cleared when the figure is set
+back to nought**: recording nil is a correction, and stamping it would date the
+hire to the day somebody fixed a typo.
+
+### Who joined, and why there are no leavers (`manpowerplan/movement.py`)
+
+`GET /movement/`, behind `VIEW_ANALYTICS`, scoped like everything else. Joiners
+per month over 18 months, tenure bands, the departments that grew, and the most
+recent joiners by name — read from `PortalUser.date_of_joining`, cached 30
+minutes.
+
+**There are no leavers and there cannot be, and the screen says so.**
+`sync_employees` asks HRMS with `EmpStatus: Active`, so somebody who leaves
+stops arriving and is marked inactive; **no date of leaving exists anywhere in
+the portal**. `updated_at` moves whenever any field changes, so an attrition
+figure built from it would file a departure in whichever month HRMS last
+corrected a designation — wrong in a way nobody could see. `leaversKnown` is
+always `False` and the panel explains it, which is also the only thing that
+will ever get the field added in HRMS.
+
+Three more things it will not guess:
+
+- **A blank joining date is counted (`noJoiningDate`), never dropped.**
+  Dropping those rows would quietly shrink every tenure band on the screen.
+- **A joining date in the future is not on the floor yet** — HR enters joiners
+  ahead of time — so it is in no band and no month until it arrives.
+- **`basis` is `directory`, which is not the plant.** Most of the 271 contract
+  workers in the signed budget have no intranet account, so every figure here
+  is a floor and the screen prints that.
+
+### The named roster (`manpowerplan/people.py`) — the 400 nobody else can see
+
+`BudgetLine` says a sub-department is allowed nine contract workers.
+`RosterEntry` says **which nine**, by employee code, and that is a different
+kind of fact — which is why it is a different table. A budget line is a number
+somebody signed; a roster entry is a person who either is or is not on the
+floor this morning, and being able to ask the punch feed that question is the
+whole value of holding it.
+
+**Most of these people are invisible to every other tool here.** Measured
+against the live portal: 664 accounts, of which 526 are `SL` (sales), 83 `HO`
+and only **50** are the plant's `RK` codes — and **zero** carry a `C` code. The
+signed sheet carries those 50 plus roughly four hundred C-coded contract
+workers with no intranet account, no email and no HRMS record this portal can
+see. Of eight codes sampled off the signed sheet, four were in the portal
+(`RK00004/00027/00036/00197`) and four were not (`RK00055`, `RK00119`,
+`C000041`, `C002548`). **The sheet is not a duplicate of HRMS; it is the only
+record of most of the plant.**
+
+Two sources, kept apart on purpose, and the separation is the whole design:
+
+- `source=DIRECTORY` rows are generated from `accounts.PortalUser` by
+  `sync_from_directory()` (`manage.py sync_roster`) and can be regenerated at
+  will. A sync deletes **only its own** stale rows.
+- `source=SHEET` rows come from the signed workbook via
+  `manage.py import_roster <file.xlsx|csv>`. They are the only record of the
+  contract workers **and** a point-in-time document with a signature on it, so
+  a directory sync never touches them — `MANUAL` rows are protected the same
+  way, since each exists because somebody knows something HRMS does not.
+
+**A disagreement between the two is shown, never resolved.** `conflicts()`
+reports codes whose sheet department and directory department differ, and
+nothing moves. Which of the two is right depends on what changed and when.
+
+- **`present` is `None` everywhere when the punch feed is partial**, not 0. A
+  roster of four hundred people all reading absent is a far worse lie than an
+  honest blank, and `punchFeedPartial` is on the response so the screen can
+  say which it is.
+- **`sheetLoaded` is on every answer.** False means the roster is the directory
+  alone — the on-roll population — and the screen prints that rather than
+  presenting a short list as the plant. It is the one caveat somebody would
+  otherwise read straight past.
+- **The directory's spelling of a name wins** where the code matches an
+  account: the workbook is a transcription of a scan and this is a colleague's
+  name. `nameConfirmed` is true only where the directory confirms it or
+  somebody ticked it.
+- **A code-less row carries `NULL`, not a blank, and that is load-bearing.**
+  The Filling list has three Pooja and two Rekha with no codes at all, so
+  `(fy, code)` has to let several of them through. It shipped in `0005` as
+  `UniqueConstraint(..., condition=~Q(code=''))` and **MySQL silently did not
+  build it** -- applying it on QA printed `models.W036: MySQL does not support
+  unique constraints with conditions. A constraint won't be created.` The
+  protection existed on SQLite here and on neither server, and the local test
+  proving a code could not be used twice was proving something about SQLite.
+  `0006` drops the condition and makes the column nullable: NULL is distinct to
+  a unique index on every backend. `tests_roster.py` now asserts that **no
+  constraint on this model is conditional**, which is the only part of it a
+  developer machine can check. Add this to the MySQL/SQLite list above:
+  **a conditional constraint is not an error on MySQL, it is a no-op.**
+- `import_roster` **refuses a row whose department matches nothing** and prints
+  the spelling with a count — filing forty people under the nearest name is the
+  one failure this tool exists to make visible. Same for a row with neither a
+  code nor a name: there is no person there. It never deletes; re-running
+  replaces a row with the same code, so the workbook can be loaded a few pages
+  at a time. `--replace` clears the FY's sheet rows first, `--dry-run` writes
+  nothing.
+- A code-less row is matched on `(fy, name, department, sub_dept)` instead,
+  which is the best that row allows and keeps a second run from duplicating it.
+
+`GET /roster/` is behind `VIEW_PEOPLE` and scoped like every other read. The
+punch times are **not** additionally gated on `VIEW_ATTENDANCE` as the
+workforce board's are: this returns a present/absent fact for the day, not a
+clock time measured against somebody's shift. The conflict list is added for
+`MANAGE_BUDGET` only — it is a data-quality list for whoever fixes HRMS, not
+something a supervisor can act on.
+
+### The export asks the same two questions the screen does
+
+`?what=workforce` is a board of named people, so it needs `VIEW_PEOPLE` on top
+of `EXPORT`, and the punch columns need `VIEW_ATTENDANCE` on top of that — a
+download button is the commonest way round a rights layer. Every CSV now
+**starts with a UTF-8 BOM**: Excel on Windows decodes the bytes as
+Windows-1252 without it and ignores the charset on the content type. Empty
+cells are empty, never an em-dash — a dash is text sitting in a numeric column
+and SUM over it answers `#VALUE!`.
+
+### What moves after an approval, and what never moves
+
+`Requisition.filled` is the only number in this app that changes after
+approval — HR's record of how many of the approved people actually joined,
+capped at `count` and refused to the raiser (a department declaring its own
+vacancy filled is the one claim HR needs to own). Without it an approved
+request looks identical on the day it is signed and six weeks later when
+nobody has been hired.
+
+`BudgetView` can correct a signed row, and **it is a correction mechanism, not
+how extra people are granted** — it demands a reason, logs the old value beside
+the new one, and leaves `adds_up` false rather than tidying a row that no longer
+reconciles. `Requisition.priority` and `shift` are new and carry the paper
+slip's own two questions.
+
+## Nominations (`nominations/`) - every employee, the eight values
+
+`/api/nominations/me/` (GET the form, PUT the month's set),
+`/people/?q=` (active directory, never yourself, 20 at most),
+`/results/?month=` and `/results/download/` (.xlsx, two sheets).
+
+- **The form is open to every signed-in employee, with no AppKey** (like
+  Wishes); the frontend's `mayOpen` lets `'nominations'` through for that
+  reason. **The results are granted**: `AppKey.NOMINATIONS_RESULTS`, or a
+  superadmin - they say who nominated whom.
+- The rules live in `nominations/models.py` and the server is the authority:
+  **2 to 6 colleagues** a month (`MIN_NOMINEES` / `MAX_NOMINEES`), **1 to 4
+  values** each (`MAX_VALUES`) from the 8 in `VALUES` (UPLIFT + Commitment +
+  Creativity), nobody twice (unique constraint per month), **never
+  yourself**, only active directory people.
+- A month is the IST calendar month (`'YYYY-MM'`); only the current one can
+  be edited, and **saving replaces the month's whole set** in one transaction.
+- Migration `nominations/0001` depends on `accounts/0023_wish` **by hand**:
+  the generator on one laptop picked an untracked local accounts migration,
+  which QA does not have. Check that dependency if it is ever regenerated.
+
+### Both people are snapshotted, and that is what the results read
+
+`Nomination` keeps `nominee_name/code/department/designation` and
+`nominator_name/code/department` beside the two foreign keys, written by
+`models.snapshot()` on every save. Migration `0002` adds the columns and
+**backfills the rows that were already there** — without that step a month's
+results would be a table of blank names for exactly the rows that came first.
+
+**The FKs alone made a past month's results a live query against today's
+directory.** `results()` read `n.nominee.name`, so an HRMS rename or a
+transfer silently rewrote a month that had already been announced: the Excel
+sent to P&C in January would disagree with the screen in March and neither
+would be wrong. `on_delete=CASCADE` is the sharper end of the same problem — a
+deleted account takes a closed month's rows with it. This is why
+`accounts.Wish` snapshots `sender_name`, and the reason is stronger here,
+because this table is read, exported and announced months later.
+
+Both halves are load-bearing and neither replaces the other: the snapshot is
+what the results and the Excel read, the FK is what the uniqueness rule and
+"my own nominations" need. `_snapshot_person()` falls back to the live row
+only where a column is blank. A re-save rewrites the snapshot, which is right
+— saving replaces the month's whole set, so those rows are new ones.
+
+### Participation is a different question from results
+
+`GET /participation/` (same `NOMINATIONS_RESULTS` grant) answers how many
+people **took part**, which the results cannot: somebody who nominated nobody
+leaves no row behind, so a share computed from the results counts only the
+people who took part and always reads 100%.
+
+**The ~50 people HRMS holds no email address for are counted apart and never
+listed as yet to nominate.** They cannot sign in, so putting them on that list
+produces a reminder list naming colleagues nobody can chase. They can still
+*be* nominated. The screen says all of this; the fix is an address in HRMS.
+
+`GET /departments/` lists the directory's departments with head counts so the
+picker can be **browsed** rather than only searched — a search box with nothing
+typed into it is what makes a directory of 664 feel empty, and most people
+cannot spell the name of a colleague two plants away. Browsing one department
+is capped at `BROWSE_LIMIT` (250) rather than the search's 20: it is a known,
+bounded list somebody reads to the end.
+
+**There are no employee photographs anywhere in this system.** HRMS sends no
+photo field, and the only photos the portal holds are on
+`accounts.TreeProfile`, keyed by an org-chart slug that cannot be joined back
+to an employee code. The page draws initials on a colour derived from the
+employee code and says so, rather than implying a missing picture.
+
+### Cycles: the window, and who may read a result
+
+`Cycle` is one row per month — `opens_on`, `closes_on`, and `announced_at`.
+Migration `0003` creates it and touches nothing else.
+
+**A month with no `Cycle` row is open, with no closing date.** That is how
+the activity behaved before cycles existed, so applying the migration changes
+nothing and nobody is locked out by a table that happens to be empty. A
+superadmin opts into the control by creating a row; absence is not a closed
+door, and a closed door should never be something nobody chose. A row with a
+title and no dates is open too — setting a name must not accidentally shut
+the window.
+
+**The window is enforced on `PUT me/`, not on the page.** A tab left open
+since yesterday would otherwise still save. `closes_on` is inclusive.
+
+**Three answers to "may I read the results", not two** (`_may_read_results`):
+
+- the `NOMINATIONS_RESULTS` grant or a superadmin — any month, in full;
+- every signed-in employee — an **announced** month only, and **without the
+  `by` list**;
+- anybody else — 403.
+
+`by` is dropped **on the server** (`results(month, with_by=False)`), not
+hidden on the page, so a reader of the network tab learns no more than a
+reader of the screen. The counts are what gets announced; who nominated whom
+was never part of it. The .xlsx stays grant-only for the same reason.
+
+**Announcing is superadmin only, and deliberately not a new `AppKey`.**
+Deciding when the company sees a result is an administrator's act; the
+results grant lets P&C read the standings early, which is a different
+question with its own answer. It is reversible — the commonest reason to
+announce is a mistake about which month — and both directions are written to
+`ActivityLog`.
+
+`CyclesView.get` lists every month that **has nominations**, not only months
+with a row, so a month somebody nominated in before cycles existed can still
+be given a window and announced.
+
+### The winner of each value
+
+`value_winners()` returns all eight values with the most-nominated person for
+each. Two rules:
+
+- **A tie returns everybody tied, with `tied: true`.** Two people on four
+  Integrity votes is a real outcome and the screen has to say so. Breaking it
+  by sort order would hand somebody an award the data does not give them, and
+  nothing afterwards could tell that it had happened.
+- **A value nobody was nominated for returns an empty list, not an omission**,
+  so all eight always render and "nobody yet" is visible.
+
+It is the first sheet of the .xlsx, because it is the announcement.
+
+### Sent once, and that is the whole rule
+
+The first `PUT me/` saves the set; every later one is refused with "You have
+already sent your nominations for <month>". `locked` on the form answer is
+the same fact, so the page renders read-only on exactly what the server
+enforces.
+
+It used to replace the month's set. A nomination is something somebody says
+about a colleague, not a draft they adjust as the month goes on — a set that
+can be rewritten until the last day is really only decided on the last day.
+
+**Already-sent beats every other refusal**, including the closed window: it
+is the answer about *them*, and telling somebody the month closed when the
+real answer is that they took part three weeks ago helps nobody.
+
+Two consequences worth holding on to:
+
+- **A refused send does not use up the go.** Too few colleagues, a missing
+  value, a stale directory row — none of those write anything, so the person
+  tries again. Only a 200 locks.
+- **A snapshot is written once and never rewritten**, which is the point of
+  it: the record is of what was true when somebody said it.
+- **There is no unlock.** Nothing in the tool can clear one person's
+  nominations; a mis-click is a Django-admin delete of their rows for that
+  month. The page confirms before sending, which is the only thing standing
+  between an employee and a one-way door.
+
+### `participation/` carries every person and what they sent
+
+Not a tick but the submission: each eligible person arrives with
+`submitted`, `sentAt` and `picks` (the colleagues and the values, read from
+the **snapshot**, so a closed month still reads correctly). One payload, and
+the screen filters it — a search can never disagree with the counts above
+it.
+
+### The picker browses names, not departments
+
+`GET people/?all=1` returns the whole active directory in one answer
+(`ALL_LIMIT`, a ceiling rather than a page) and the browser filters it.
+
+Two reasons it stopped being department-first: people think of a colleague
+by their **name**, and the HRMS department column is blank on enough records
+(29 head-office ones alone) that browsing by it quietly hid people.
+`departments/` is gone with it — the admin screen derives its own filter
+from the rows it already holds.
+
+`?q=` is kept for anything that wants the server to match, and still needs
+two letters.
+
+### The two ways to undo, and what guards each
+
+Sending is once a month and there is no unlock inside the form, so both of
+these are superadmin-only and both are written to `ActivityLog` with counts.
+
+- **`cycles/clear/`** deletes one person's rows for a month so they can send
+  again. This is the answer to a mis-click, which across ~690 people happens;
+  without it the only remedy was a Django-admin delete.
+- **`cycles/reset/`** deletes every nomination in a month. **The typed word
+  `RESET` is the guard**, the same shape as the NPD tracker's reset: it is
+  not recoverable and a button somebody can reach by mis-aiming is not enough
+  in front of it. The `Cycle` row survives — its dates and its title are not
+  the thing being thrown away.
+
+**Neither may run while the month is announced** (`_not_while_announced`).
+Deleting rows out from under a published result leaves an announcement
+describing a count that no longer exists, and nothing afterwards could say
+that had happened. Taking the announcement back is one press and makes the
+sequence deliberate.
+
+## My ID card (`idcard/`) - own card only, photo kept off media/
+
+`/api/idcard/me/` (GET, PATCH), `/api/idcard/me/photo/` (POST, DELETE). The
+person always comes from the session - **no endpoint takes an employee
+code**. Any signed-in employee; deliberately no AppKey (like Wishes).
+
+- Name, code, department, designation, joining date: from the directory,
+  read-only. **HRMS gives no blood group or emergency number we can rely
+  on**, so the person enters them (`IdCardDetails`); `BloodGroup` is now also
+  asked of HRMS (unproven on this tenant) and used only when the person has
+  not entered one. Mobile is the HRMS office number unless they enter one -
+  `PersonalMobileNo` is still never stored from HRMS.
+- **The photo is a BinaryField, not a file under `media/`**: everything there
+  is served to anyone with the link, and this is a face beside a name and a
+  code. Any upload is re-encoded by Pillow to a 420x540 JPEG (EXIF-upright,
+  centre-cropped to the passport ratio, ~50 KB); anything Pillow cannot read
+  is refused, 8 MB max.
+- **HR can make or correct anybody's card** from the tool, behind the same
+  grant: `GET directory/?q=` (active people, with `card` none / started /
+  complete), `PATCH people/<id>/`, `POST|DELETE people/<id>/photo/`. These
+  go through the same `save_details()` / `save_photo()` as the employee's own
+  `/me/` endpoints, so the rules cannot differ; the employee sees the result
+  on their own card. Only active directory people - nobody off HRMS.
+- **Only complete cards reach the Identity Cards tool**, by request:
+  `views.complete()` - photo, blood group, emergency number and mobile, as
+  printed (an HRMS blood group or work number counts). The list, its counts
+  and the Excel all go through `_filtered()`, which returns the complete
+  cards and only a COUNT of the rest (`counts.incomplete`).
+- **Identity Cards tool** (`AppKey.IDENTITY_CARDS`, superadmin or granted):
+  `/api/idcard/all/?from=&to=&q=` lists every complete card with a
+  84x108 thumbnail (cached per photo version; full photos for everyone would
+  be tens of MB), counts over the whole filtered set, newest first, capped at
+  1,000 rows. The dates are the day the card was last saved (`updated_at`),
+  as an IST-midnight range - never `__date`. `/api/idcard/people/<id>/` is
+  one person's full card for viewing and download.
+  `/api/idcard/all/download/` takes the **same filters** (one `_filtered()`
+  for both) and returns an .xlsx of every matching card, **not capped** at
+  1,000, with each photo embedded in the first column; the filename carries
+  the date range (`Identity-Cards_<from>_to_<to>.xlsx`).
+- **Reset** (`POST /api/idcard/reset/`, `{"confirm": "RESET"}`) deletes
+  **every** `IdCardDetails` row - photos and entered details, complete or
+  not - so everybody starts again. **Super admin only** (the tool grant is
+  not enough); `all/` says `canReset`. Directory data is untouched; the
+  counts go to the activity log. Cannot be undone.
+- Migration `idcard/0001` depends on `accounts/0023_wish` **by hand**: the
+  generator picked the untracked local `0024_npd_manager`, which would fail
+  on QA. Check that dependency again if it is ever regenerated.

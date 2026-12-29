@@ -52,6 +52,10 @@ class AppKey(models.TextChoices):
     APIS_WALL      = 'apis-wall',      'APIS Wall'
     CTC            = 'ctc-calculator', 'CTC Calculator'
     NPD_TRACKER    = 'npd-tracker',    'NPD Master Tracker'
+    # Every NPD product, to view and edit, with what the NPD HOD can do
+    # (add, assign, rights, hold / drop, remove) - npd.models.can_manage.
+    # Implies NPD_TRACKER (IMPLIED_APPS), so one tick in the console is enough.
+    NPD_FULL       = 'npd-full',       'NPD Tracker - full access'
     TALENT_MATCH   = 'talent-match',   'TalentMatch'
     CHAT           = 'chat',           'Messages'
     INSURANCE      = 'insurance',      'Medical Insurance'
@@ -60,9 +64,27 @@ class AppKey(models.TextChoices):
     # rather than open, because a register carries every worker's hours and
     # who came in on their weekly off.
     MANPOWER       = 'manpower',       'Plant Manpower'
+    # The sanctioned headcount and the requests to go past it. Granted, not
+    # open: it carries every department's budget and who approved an
+    # increase, and the approval ladder only means something if the people
+    # on it are the people who can act.
+    MANPOWER_PLAN  = 'manpower-plan',  'Manpower Planning'
     # Who signs in to the intranet, day by day. A superadmin always has it;
     # anyone else only when granted (accounts/views.py AdminLoginStatsView).
     SIGN_INS       = 'sign-ins',       'Sign-ins'
+    # Everybody's saved ID card (idcard/views.py). Granted, not open: it is a
+    # photo, blood group and phone numbers for each person.
+    IDENTITY_CARDS = 'identity-cards', 'Identity Cards'
+    # Everybody's value nominations, counted (nominations/views.py). The form
+    # itself is open to every employee and needs no grant; this is the results.
+    NOMINATIONS_RESULTS = 'nominations-results', 'Nominations - results'
+
+
+# A grant that also opens another tool: full access to the NPD tracker is no
+# use without the tracker itself.
+IMPLIED_APPS = {
+    AppKey.NPD_FULL.value: (AppKey.NPD_TRACKER.value,),
+}
 
 
 # What a brand-new employee can open before anyone grants them more. The
@@ -256,7 +278,7 @@ class PortalUser(models.Model):
             return False
         if self.is_superadmin:
             return True
-        return str(app_key) in (self.app_access or [])
+        return str(app_key) in self.allowed_apps
 
     @property
     def can_sign_in(self):
@@ -273,7 +295,14 @@ class PortalUser(models.Model):
         """Every tool this user may open, superadmin included."""
         if self.is_superadmin:
             return [c.value for c in AppKey]
-        return [a for a in (self.app_access or []) if a in AppKey.values]
+        apps = [a for a in (self.app_access or []) if a in AppKey.values]
+        # A grant that carries another tool with it (IMPLIED_APPS) opens that
+        # one too - here, so the sign-in's list and can_open() agree.
+        for a in list(apps):
+            for extra in IMPLIED_APPS.get(a, ()):
+                if extra not in apps:
+                    apps.append(extra)
+        return apps
 
 
 class PortalOTP(models.Model):

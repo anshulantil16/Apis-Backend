@@ -102,6 +102,11 @@ _DEFAULT_FIELDS = [
     # nobody has to re-type it into a spreadsheet for the next tool.
     'CostCentre', 'State', 'Gender', 'MaritalStatus', 'ConfirmationDate',
 
+    # For the ID card (idcard/views.py), read out of hrms_raw. NOT proved to
+    # carry values on this tenant; the person can enter it themselves, and
+    # their own entry wins. Costs nothing to ask.
+    'BloodGroup',
+
     # Real columns that nobody has filled in yet. Costs nothing to ask, and
     # the day HR maps the reporting line this starts working on its own --
     # which is exactly how PocketReportingManager behaved: written off as

@@ -172,6 +172,26 @@ class NpdHod(NpdTracker):
         self.client.delete(f'{BASE}/managers/?userId={hod.id}', **self._auth(self.admin))
         self.assertEqual(self._add(hod).status_code, 403)
 
+    def test_full_access_from_the_admin_console_works_like_the_hod(self):
+        full = PortalUser.objects.create(email='f@apisindia.com', employee_code='F1', name='Full',
+                                         app_access=[AppKey.NPD_FULL])
+        # one tick opens the tracker itself too
+        self.assertIn(AppKey.NPD_TRACKER.value, full.allowed_apps)
+        lists = self.client.get(f'{BASE}/products/', **self._auth(full)).json()
+        self.assertTrue(lists['canManage'])
+        self.assertFalse(lists['canReset'])                 # Reset stays the HOD's own
+        self.assertEqual([p['id'] for p in lists['products']], [self.p.id])   # sees what is not his
+        self.assertEqual(self._update(full, note='checked').status_code, 200)
+        r = self._add(full)
+        self.assertEqual(r.status_code, 201, r.content)
+        r = self.client.patch(f'{BASE}/products/{r.json()["id"]}/', {'ownerId': self.owner.id},
+                              content_type='application/json', **self._auth(full))
+        self.assertEqual(r.json()['owner']['id'], self.owner.id)
+
+        full.app_access = []
+        full.save()
+        self.assertEqual(self.client.get(f'{BASE}/products/', **self._auth(full)).status_code, 403)
+
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend', EMAIL_DEV_ONLY=True)
 class NpdHodMail(NpdTracker):
@@ -209,6 +229,24 @@ class NpdHodMail(NpdTracker):
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual([m.to for m in mail.outbox], [['h@apisindia.com']])
         self.assertIn('Recipe locked', mail.outbox[0].body)
+
+    def test_the_mail_is_html_with_the_stage_beside_the_note(self):
+        self.client.post(f'{BASE}/products/{self.p.id}/stages/4/', {'note': 'Shelf <life> ok', 'progress': True},
+                         content_type='application/json', **self._auth(self.owner))
+        m = mail.outbox[0]
+        html, kind = m.alternatives[0]
+        self.assertEqual(kind, 'text/html')
+        self.assertIn('Stage 5: Lab Trial', html)
+        self.assertIn('Shelf &lt;life&gt; ok', html)            # escaped
+        self.assertIn('== Stage 5: Lab Trial ==', m.body)       # plain-text copy too
+
+    def test_mail_preview_only_where_debug_is_on(self):
+        with override_settings(DEBUG=False):
+            self.assertEqual(self.client.get(f'{BASE}/mail-preview/').status_code, 404)
+        with override_settings(DEBUG=True):
+            r = self.client.get(f'{BASE}/mail-preview/')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(b'NPD Master Tracker', r.content)
 
     def test_the_mail_comes_from_the_fun_club_account_only(self):
         self._update(self.owner, note='hi')

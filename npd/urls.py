@@ -14,5 +14,6 @@ urlpatterns = [
     path('people/', views.NpdPeopleView.as_view()),
     path('employees/', views.NpdEmployeesView.as_view()),
     path('reset/', views.NpdResetView.as_view()),
+    path('mail-preview/', views.mail_preview),
     path('managers/', views.NpdManagersView.as_view()),
 ]

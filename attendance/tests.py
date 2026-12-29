@@ -10,6 +10,7 @@ from django.test import TestCase, override_settings
 
 from accounts.models import AppKey, PortalUser
 
+from . import punch_today
 from . import hrms_attendance as hrms
 from . import views
 
@@ -716,38 +717,48 @@ class WhoSeesThePunchPopup(TestCase):
                 mock.patch('attendance.punch_today.requests.get', return_value=resp):
             return self.client.get('/api/attendance/my-punch/', **auth)
 
-    def test_the_two_pilot_departments_are_served(self):
-        for dept in ('Information Technology', 'People & Culture'):
+    def test_every_department_is_served_now_the_pilot_is_over(self):
+        """The popup ran for IT and People & Culture, was tested, and was
+        opened to the whole company. A department nobody thought of -- and a
+        blank one, which 29 head-office records have -- is served too."""
+        for dept in ('Information Technology', 'People & Culture', 'Sales',
+                     'Manufacturing', 'Finance & Accounts', 'Admin & Facilities',
+                     'Filling & Packaging', 'Business Excellence', ''):
             self.assertEqual(self._ask(dept).status_code, 200, dept)
 
-    def test_everyone_else_is_refused(self):
-        for dept in ('Sales', 'Manufacturing', 'Finance & Accounts', 'Admin & Facilities', ''):
-            r = self._ask(dept)
-            self.assertEqual(r.status_code, 403, dept)
-            self.assertIs(r.json()['allowed'], False, dept)
+    def test_the_department_gate_still_works_if_it_is_ever_put_back(self):
+        """PUNCH_DEPARTMENTS is empty, not deleted, so narrowing the popup
+        again is one line. This pins that the line still does something --
+        otherwise the mechanism rots unnoticed and the day somebody needs to
+        close it they find out it never worked."""
+        from unittest import mock
+        with mock.patch('attendance.punch_today.PUNCH_DEPARTMENTS',
+                        punch_today.PILOT_DEPARTMENTS):
+            self.assertEqual(self._ask('Information Technology').status_code, 200)
+            r = self._ask('Sales')
+            self.assertEqual(r.status_code, 403)
+            self.assertIs(r.json()['allowed'], False)
 
-    def test_the_spelling_hrms_uses_does_not_have_to_match_the_official_one(self):
-        """HRMS holds whatever its admin typed, not the canonical list."""
+    def test_the_pilot_spellings_are_kept_for_that_purpose(self):
+        """HRMS holds whatever its admin typed, not the canonical list, and
+        working out which spellings it uses is the expensive part. They stay
+        on PILOT_DEPARTMENTS so a re-narrowing does not have to rediscover
+        them."""
+        from attendance.punch_today import PILOT_DEPARTMENTS, _dept_key
         for dept in ('IT', 'i.t.', 'Information Technology (IT)', 'information technology',
                      'HR', 'Human Resources', 'people and culture', 'P&C'):
-            self.assertEqual(self._ask(dept).status_code, 200, dept)
-
-    def test_a_refusal_says_nothing_about_the_attendance_system(self):
-        """A refused caller must not learn whether the API is even set up."""
-        r = self._ask('Sales')
-        self.assertEqual(r.json()['inTime'], '')
-        self.assertNotIn('punch.example', r.content.decode())
-
-    def test_a_department_the_pilot_does_not_cover_is_not_matched_loosely(self):
-        """"Admin" is not "People & Culture", and "Business Excellence" is
-        not "IT" -- a substring match would have let both in."""
+            self.assertIn(_dept_key(dept), PILOT_DEPARTMENTS, dept)
+        # And the near-misses that a substring rule would have swept in are
+        # still not in it.
         for dept in ('Admin', 'Admin & Facilities', 'Business Excellence',
                      'IT Hardware Sales', 'Information'):
-            self.assertEqual(self._ask(dept).status_code, 403, dept)
+            self.assertNotIn(_dept_key(dept), PILOT_DEPARTMENTS, dept)
 
-    def test_the_pilot_is_off_unless_the_server_asks_for_it(self):
-        """The live portal sets nothing, so the whole feature is dark there --
-        including for the two departments the pilot is for."""
+    def test_it_is_off_unless_the_server_asks_for_it(self):
+        """PUNCH_POPUP_ENABLED is the master switch and it survives the pilot
+        ending: a server that was told nothing serves nobody, whatever the
+        department gate says. This is what still has to be set in the live
+        portal's .env for the popup to appear there at all."""
         for dept in ('Information Technology', 'People & Culture', 'Sales'):
             r = self._ask(dept, enabled=False)
             self.assertEqual(r.status_code, 403, dept)

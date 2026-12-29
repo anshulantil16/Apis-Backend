@@ -62,11 +62,14 @@ INSTALLED_APPS = [
     'policies',
     'ctc',
     'npd',
+    'manpowerplan',
     'chat',
     'marketwatch',
     'insurance',
     'attendance',
     'manpower',
+    'nominations',
+    'idcard',
 ]
 
 MIDDLEWARE = [
@@ -327,11 +330,16 @@ POCKET_HRMS_TOKEN = os.getenv('POCKET_HRMS_TOKEN', '')
 # Unset, the popup falls back to the Pocket HRMS settings above.
 PUNCH_API_URL = os.getenv('API_URL', '')
 PUNCH_API_KEY = os.getenv('API_KEY', '')
-# The punch popup is still being piloted, so it is OFF unless a server asks
-# for it. Default-off rather than default-on deliberately: a server that says
-# nothing is the live portal, and this decides whether a popup appears in
-# front of everybody who signs in. QA carries PUNCH_POPUP_ENABLED=1 in its
-# .env; the portal carries nothing until the pilot is signed off.
+# The punch popup's master switch: OFF unless a server asks for it.
+# Default-off rather than default-on deliberately, because this decides
+# whether a popup appears in front of everybody who signs in and a server
+# that says nothing must not be opted in by a deploy.
+#
+# The department pilot (IT and People & Culture) ENDED on 29-12-2026 and the
+# popup now serves every employee -- see attendance/punch_today.py. This
+# switch is unchanged and still has to be set per server: QA carries
+# PUNCH_POPUP_ENABLED=1, and the live portal needs the same line adding to
+# its .env before anybody there sees the popup at all.
 PUNCH_POPUP_ENABLED = os.getenv('PUNCH_POPUP_ENABLED', '') == '1'
 
 # The EmployeeFields header is not a shared vocabulary — it's whatever column
