@@ -280,10 +280,18 @@ class MyNominationsView(SessionRequiredAPIView):
         if len(people) != len(picks):
             return _err('One of those colleagues is not on the directory any more. Pick again.')
 
-        # "Everyone participating also takes one resolution." Optional, and
-        # checked here rather than after the save so a resolution too long
-        # to store cannot cost somebody their one send.
+        # "Everyone participating also takes one resolution." **Required**, by
+        # request: the resolution is half of what the launch plan asks of a
+        # participant, and an optional box at the bottom of a long form is a
+        # box most people scroll past. Nominating is the part people came for,
+        # so it is the lever that gets the promise written.
+        #
+        # Checked here rather than after the save so neither a missing nor an
+        # over-long resolution can cost somebody their one send: nothing is
+        # written until every rule has passed.
         resolution = str((request.data or {}).get('resolution') or '').strip()
+        if not resolution:
+            return _err('Write your one resolution for the year before you send.')
         if len(resolution) > MAX_RESOLUTION:
             return _err(f'Keep the resolution under {MAX_RESOLUTION} characters.')
 
@@ -296,10 +304,12 @@ class MyNominationsView(SessionRequiredAPIView):
                 Nomination(month=month, nominator=user, nominee=people[pid], values=values,
                            reason=reason, **snapshot(people[pid], user))
                 for pid, values, reason in picks])
-            if resolution:
-                Resolution.objects.update_or_create(
-                    month=month, user=user,
-                    defaults={'text': resolution, **resolution_snapshot(user)})
+            # Required above, so this always writes. update_or_create rather
+            # than create because a round cleared by `cycles/clear/` leaves the
+            # resolution behind on purpose -- the promise is not the nomination.
+            Resolution.objects.update_or_create(
+                month=month, user=user,
+                defaults={'text': resolution, **resolution_snapshot(user)})
         return Response(_form(user))
 
 

@@ -28,7 +28,10 @@ class Base(TestCase):
         return {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(u)}'}
 
     def send(self, rows, user=None, **extra):
-        return self.client.put(f'{BASE}/me/', {'nominations': rows, **extra},
+        # A resolution is required to send, so one is supplied unless the test
+        # says otherwise -- see the note on the other two helpers.
+        body = {'nominations': rows, 'resolution': 'A promise for the year.', **extra}
+        return self.client.put(f'{BASE}/me/', body,
                                content_type='application/json', **self.auth(user or self.me))
 
     def pick(self, n, values=('unity',)):
@@ -94,9 +97,31 @@ class ResolutionTests(Base):
         self.assertEqual(r.text, 'Walk 10,000 steps a day.')
         self.assertEqual(r.user_code, 'SL001')      # snapshotted, like the nominations
 
-    def test_it_is_optional(self):
-        self.assertEqual(self.send(self.pick(2)).status_code, 200)
+    def test_it_is_required_and_nothing_is_written_without_one(self):
+        """By request. The resolution is half of what the plan asks of a
+        participant, and an optional box at the foot of a long form is one
+        most people scroll past -- nominating is the lever that gets the
+        promise written.
+
+        Checked before the save, like the length, so a forgotten resolution
+        cannot cost somebody their one irreversible send."""
+        r = self.send(self.pick(2), resolution='')
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(Nomination.objects.filter(nominator=self.me).exists())
         self.assertFalse(Resolution.objects.filter(user=self.me).exists())
+        # ...and they can still send, because a refusal never uses up the go.
+        self.assertEqual(self.send(self.pick(2), resolution='Mine').status_code, 200)
+
+    def test_whitespace_is_not_a_resolution(self):
+        self.assertEqual(self.send(self.pick(2), resolution='   \n  ').status_code, 400)
+
+    def test_a_missing_field_is_refused_the_same_way(self):
+        """An older page that does not send the key at all must not slip
+        through -- the server is the authority, not the form."""
+        r = self.client.put(f'{BASE}/me/', {'nominations': self.pick(2)},
+                            content_type='application/json', **self.auth(self.me))
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(Nomination.objects.filter(nominator=self.me).exists())
 
     def test_one_per_person_per_round(self):
         self.send(self.pick(2), resolution='First')
@@ -161,11 +186,9 @@ class StarTests(Base):
         ho = PortalUser.objects.create(employee_code='HO900', email='h@x.com', name='HO Person')
         plant = PortalUser.objects.create(employee_code='RK900', email='r@x.com', name='Plant Person')
         for u in (self.p[0], self.p[1], self.p[2]):
-            self.client.put(f'{BASE}/me/', {'nominations': [
-                {'id': sales.id, 'values': ['unity']},
-                {'id': ho.id, 'values': ['unity']},
-                {'id': plant.id, 'values': ['unity']}]},
-                content_type='application/json', **self.auth(u))
+            self.send([{'id': sales.id, 'values': ['unity']},
+                       {'id': ho.id, 'values': ['unity']},
+                       {'id': plant.id, 'values': ['unity']}], user=u)
         stars = {g['group']['key']: g for g in
                  self.client.get(f'{BASE}/results/', **self.auth(self.hr)).json()['stars']}
         self.assertEqual(stars['sales']['people'][0]['person']['name'], 'Sales Person')
@@ -176,9 +199,8 @@ class StarTests(Base):
     def test_a_tie_lists_everybody_tied(self):
         a = PortalUser.objects.create(employee_code='SL901', email='a@x.com', name='A')
         b = PortalUser.objects.create(employee_code='SL902', email='b@x.com', name='B')
-        self.client.put(f'{BASE}/me/', {'nominations': [
-            {'id': a.id, 'values': ['unity']}, {'id': b.id, 'values': ['unity']}]},
-            content_type='application/json', **self.auth(self.p[0]))
+        self.send([{'id': a.id, 'values': ['unity']},
+                   {'id': b.id, 'values': ['unity']}], user=self.p[0])
         sales = [g for g in self.client.get(f'{BASE}/results/', **self.auth(self.hr)).json()['stars']
                  if g['group']['key'] == 'sales'][0]
         self.assertTrue(sales['tied'])
