@@ -567,6 +567,15 @@ class NpdAttachments(TestCase):
         import os
         self.assertFalse(os.path.exists(path))
 
+    def test_a_file_can_belong_to_an_update_at_that_stage(self):
+        u = NpdUpdate.objects.create(product=self.p, kind='stage', phase=self.clt, note='x', on_date=date(2026, 1, 2))
+        other = NpdUpdate.objects.create(product=self.p, kind='stage', phase=0, note='y', on_date=date(2026, 1, 2))
+        url = f'{BASE}/products/{self.p.id}/stages/{self.clt}/files/'
+        r = self.client.post(url, {'file': SimpleUploadedFile('a.pdf', b'%PDF-1'), 'updateId': u.id}, **self._auth(self.owner))
+        self.assertEqual(r.json()['attachments'][0]['updateId'], u.id)
+        r = self.client.post(url, {'file': SimpleUploadedFile('a.pdf', b'%PDF-1'), 'updateId': other.id}, **self._auth(self.owner))
+        self.assertEqual(r.status_code, 400)
+
     def test_only_allowed_stages_types_and_real_files(self):
         self.assertEqual(self._up(self.owner, 0, 'a.pdf', b'%PDF-1').status_code, 404)     # Brief stage
         self.assertEqual(self._up(self.owner, self.clt, 'a.docx', b'PK\x03\x04').status_code, 400)

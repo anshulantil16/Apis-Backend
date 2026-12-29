@@ -293,6 +293,9 @@ class NpdAttachment(models.Model):
     """A file attached to one stage of one product."""
     product = models.ForeignKey(NpdProduct, on_delete=models.CASCADE, related_name='attachments')
     phase = models.PositiveSmallIntegerField()
+    # The stage update it was attached with; null for a file attached on its own.
+    update = models.ForeignKey(NpdUpdate, null=True, blank=True, on_delete=models.CASCADE,
+                               related_name='attachments')
     file = models.FileField(upload_to=_attach_path, max_length=255)
     name = models.CharField(max_length=255)          # the name it was uploaded with
     size = models.PositiveIntegerField(default=0)

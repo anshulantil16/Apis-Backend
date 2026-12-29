@@ -1353,6 +1353,9 @@ then loads it into the FSSAI reminder exactly as the page's upload does
   it to anyone who can see the product; DELETE is the uploader or a manager.
   Stored under `media/npd/`, which `config/urls.py` refuses to serve. Removing
   a product or Reset deletes the files too (post_delete signal). No HOD mail.
+  A file can belong to an update (`update`, `npd/0017`; upload with
+  `updateId`, which must be an update at that stage): the stage popup's Add
+  form sends its files that way and each update card shows them on the right.
 - **Stage 5 is CLT and stage 6 is Lab Test** (was Lab Trial, before CLT).
   The database stores stage indexes only, so `npd/0016` swaps 4 and 5 in
   updates, completed stages, rights and attachments. Any future reorder of

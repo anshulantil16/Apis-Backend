@@ -10,7 +10,8 @@
     POST  /api/npd/products/<id>/remove/     move a DONE product to the Done tab, or back; {"removed"} (HOD or super admin)
     POST  /api/npd/products/<id>/halt/       hold or drop a product mid-way, or resume it; {"halt", "reason"} (HOD or super admin)
     POST/DELETE /api/npd/products/<id>/access/  view / edit rights for one person; {"userId", "level", "stages"} (HOD or super admin)
-    POST  /api/npd/products/<id>/stages/<n>/files/   attach a file at stage n (multipart "file"; jpg, png, pdf, pptx)
+    POST  /api/npd/products/<id>/stages/<n>/files/   attach a file at stage n (multipart "file"; jpg, png, pdf, pptx;
+                                             optional "updateId" = an update at that stage it belongs to)
     GET/DELETE /api/npd/products/<id>/files/<fid>/    download / remove an attachment
     POST  /api/npd/reset/                    remove every product, update and right; {"confirm": "RESET"} (NPD HOD only)
     GET   /api/npd/employees/?search=     every employee from the punch-in API, for the Rights picker (HOD or super admin)
@@ -123,7 +124,7 @@ def _product(p, viewer, manage=None):
         'proofs': _proofs(updates),
         'attachStages': ATTACH_STAGES,
         'attachments': [{
-            'id': a.id, 'phase': a.phase, 'name': a.name, 'size': a.size, 'by': a.by_name,
+            'id': a.id, 'phase': a.phase, 'updateId': a.update_id, 'name': a.name, 'size': a.size, 'by': a.by_name,
             'onDate': timezone.localtime(a.created_at).date().isoformat(),
             # The uploader, or anyone who runs the tracker, may remove one.
             'canDelete': not p.halt and not p.removed_at and (manage or (a.by_id == viewer.id
@@ -713,8 +714,15 @@ class NpdAttachmentUploadView(PortalScopedAPIView):
             return _err('This product has been removed to the Done tab.')
         if p.halt:
             return _err(HALTED[p.halt])
+        update = None
+        if request.data.get('updateId'):
+            # Attached with an update: it must be an update at this stage of this product.
+            try:
+                update = NpdUpdate.objects.get(pk=int(request.data['updateId']), product=p, phase=stage)
+            except (TypeError, ValueError, NpdUpdate.DoesNotExist):
+                return _err('That update is not at this stage of the product.')
         name = f.name.replace('\\', '/').rsplit('/', 1)[-1][:255]
-        a = NpdAttachment.objects.create(product=p, phase=stage, file=f, name=name, size=f.size,
+        a = NpdAttachment.objects.create(product=p, phase=stage, update=update, file=f, name=name, size=f.size,
                                          by=user, by_name=user.name or user.email or '')
         log_activity(user, 'created', p, summary=f'NPD product: {p.product}',
                      detail={'stage': PHASES[stage], 'attachment': a.name}, request=request)
