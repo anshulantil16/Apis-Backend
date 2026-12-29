@@ -147,3 +147,30 @@ class IdentityCardsToolTests(TestCase):
         names = [ws.cell(row=i, column=2).value for i in range(5, ws.max_row + 1)]
         self.assertEqual(sorted(names), ['Asha', 'Chetan'])
         self.assertEqual(len(ws._images), 2)
+
+    def test_hr_can_make_a_card_for_somebody(self):
+        e = PortalUser.objects.create(employee_code='SL0199', email='e@example.com', name='Esha', department='Sales')
+        plain = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(self.plain)}'}
+        self.assertEqual(self.client.get('/api/idcard/directory/?q=esha', **plain).status_code, 403)
+        self.assertEqual(self.client.patch(f'/api/idcard/people/{e.pk}/', {'bloodGroup': 'A+'},
+                                           content_type='application/json', **plain).status_code, 403)
+
+        hits = self.client.get('/api/idcard/directory/?q=esha', **self.auth).json()
+        self.assertEqual([(h['name'], h['card']) for h in hits], [('Esha', 'none')])
+        bad = self.client.patch(f'/api/idcard/people/{e.pk}/', {'bloodGroup': 'Z'},
+                                content_type='application/json', **self.auth)
+        self.assertEqual(bad.status_code, 400)
+        r = self.client.patch(f'/api/idcard/people/{e.pk}/',
+                              {'bloodGroup': 'B-', 'emergencyMobile': '9000000005', 'mobile': '9000000015'},
+                              content_type='application/json', **self.auth)
+        self.assertEqual(r.json()['bloodGroup'], 'B-')
+        self.assertEqual(self.client.get('/api/idcard/directory/?q=esha', **self.auth).json()[0]['card'], 'started')
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        up = SimpleUploadedFile('p.png', png(), content_type='image/png')
+        r = self.client.post(f'/api/idcard/people/{e.pk}/photo/', {'photo': up}, **self.auth)
+        self.assertTrue(r.json()['photo'].startswith('data:image/jpeg'))
+        self.assertEqual(self.client.get('/api/idcard/directory/?q=esha', **self.auth).json()[0]['card'], 'complete')
+        self.assertIn('Esha', [x['name'] for x in self.get().json()['rows']])
+        # the employee sees what HR made, on their own card
+        mine = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(e)}'}
+        self.assertEqual(self.client.get('/api/idcard/me/', **mine).json()['emergencyMobile'], '9000000005')

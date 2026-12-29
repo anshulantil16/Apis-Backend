@@ -10,6 +10,9 @@ The Identity Cards tool (AppKey.IDENTITY_CARDS, superadmin or granted):
                                          emergency no., mobile), thumbnails
   GET    /api/idcard/all/download/       the same cards as .xlsx
   GET    /api/idcard/people/<id>/                     one person's card, full photo
+  PATCH  /api/idcard/people/<id>/                     HR fills in / corrects the details
+  POST   /api/idcard/people/<id>/photo/               HR adds the photo (DELETE removes)
+  GET    /api/idcard/directory/?q=                    employees to make a card for
 
 Only ever the caller's OWN card: the person comes from the session and no
 endpoint takes an employee code. Not behind an AppKey - like Wishes, a
@@ -101,6 +104,53 @@ def passport_jpeg(data):
     return out.getvalue()
 
 
+def save_details(user, body):
+    """Blood group / emergency number / mobile onto user's card. Returns an
+    error Response, or None once saved. Shared by the employee's own card
+    and HR's editor so both keep the same rules."""
+    d, _ = IdCardDetails.objects.get_or_create(user=user)
+    if 'bloodGroup' in body:
+        raw = str(body.get('bloodGroup') or '')
+        if raw and raw not in BLOOD_GROUPS:
+            return Response({'error': 'Pick a blood group from the list.'}, status=400)
+        d.blood_group = raw
+    for key, field, label in (('emergencyMobile', 'emergency_mobile', 'Emergency number'),
+                              ('mobile', 'mobile', 'Mobile number')):
+        if key in body:
+            v = _phone(str(body.get(key) or ''))
+            if v and not PHONE_RE.match(v):
+                return Response({'error': f'{label} should be 8 to 15 digits.'}, status=400)
+            setattr(d, field, v)
+    d.save()
+    return None
+
+
+def save_photo(user, f):
+    """An uploaded photo onto user's card, as the passport JPEG. Returns an
+    error Response, or None once saved."""
+    if not f:
+        return Response({'error': 'Choose a photo to upload.'}, status=400)
+    if f.size > MAX_UPLOAD:
+        return Response({'error': 'That photo is over 8 MB. Please choose a smaller one.'}, status=400)
+    try:
+        jpeg = passport_jpeg(f.read())
+    except ValueError as e:
+        return Response({'error': str(e)}, status=400)
+    d, _ = IdCardDetails.objects.get_or_create(user=user)
+    d.photo = jpeg
+    d.photo_updated_at = timezone.now()
+    d.save()
+    return None
+
+
+def clear_photo(user):
+    d = _details(user)
+    if d:
+        d.photo = None
+        d.photo_updated_at = None
+        d.save()
+
+
 class MyIdCardView(SessionRequiredAPIView):
     def get(self, request):
         user, err = require_user(request)
@@ -112,22 +162,7 @@ class MyIdCardView(SessionRequiredAPIView):
         user, err = require_user(request)
         if err:
             return err
-        body = request.data or {}
-        d, _ = IdCardDetails.objects.get_or_create(user=user)
-        if 'bloodGroup' in body:
-            raw = str(body.get('bloodGroup') or '')
-            if raw and raw not in BLOOD_GROUPS:
-                return Response({'error': 'Pick a blood group from the list.'}, status=400)
-            d.blood_group = raw
-        for key, field, label in (('emergencyMobile', 'emergency_mobile', 'Emergency number'),
-                                  ('mobile', 'mobile', 'Mobile number')):
-            if key in body:
-                v = _phone(str(body.get(key) or ''))
-                if v and not PHONE_RE.match(v):
-                    return Response({'error': f'{label} should be 8 to 15 digits.'}, status=400)
-                setattr(d, field, v)
-        d.save()
-        return Response(card(user))
+        return save_details(user, request.data or {}) or Response(card(user))
 
 
 class MyIdCardPhotoView(SessionRequiredAPIView):
@@ -135,30 +170,13 @@ class MyIdCardPhotoView(SessionRequiredAPIView):
         user, err = require_user(request)
         if err:
             return err
-        f = request.FILES.get('photo')
-        if not f:
-            return Response({'error': 'Choose a photo to upload.'}, status=400)
-        if f.size > MAX_UPLOAD:
-            return Response({'error': 'That photo is over 8 MB. Please choose a smaller one.'}, status=400)
-        try:
-            jpeg = passport_jpeg(f.read())
-        except ValueError as e:
-            return Response({'error': str(e)}, status=400)
-        d, _ = IdCardDetails.objects.get_or_create(user=user)
-        d.photo = jpeg
-        d.photo_updated_at = timezone.now()
-        d.save()
-        return Response(card(user))
+        return save_photo(user, request.FILES.get('photo')) or Response(card(user))
 
     def delete(self, request):
         user, err = require_user(request)
         if err:
             return err
-        d = _details(user)
-        if d:
-            d.photo = None
-            d.photo_updated_at = None
-            d.save()
+        clear_photo(user)
         return Response(card(user))
 
 
@@ -360,13 +378,81 @@ class IdCardsDownloadView(SessionRequiredAPIView):
         return resp
 
 
+def _person_or_404(pk, active_only=False):
+    from accounts.models import PortalUser
+    qs = PortalUser.objects.filter(pk=pk)
+    if active_only:
+        qs = qs.filter(is_active=True)
+    return qs.first()
+
+
 class PersonIdCardView(SessionRequiredAPIView):
+    """One person's card. GET to view; PATCH lets HR (the Identity Cards
+    grant) fill in or correct the details for somebody - same rules as the
+    employee's own card."""
+
     def get(self, request, pk):
         _user, err = require_app(request, AppKey.IDENTITY_CARDS)
         if err:
             return err
-        from accounts.models import PortalUser
-        person = PortalUser.objects.filter(pk=pk).first()
+        person = _person_or_404(pk)
         if not person:
             return Response({'error': 'No such person.'}, status=404)
         return Response(card(person))
+
+    def patch(self, request, pk):
+        _user, err = require_app(request, AppKey.IDENTITY_CARDS)
+        if err:
+            return err
+        person = _person_or_404(pk, active_only=True)
+        if not person:
+            return Response({'error': 'That person is not on the directory.'}, status=404)
+        return save_details(person, request.data or {}) or Response(card(person))
+
+
+class PersonIdCardPhotoView(SessionRequiredAPIView):
+    """HR adds or removes the photo on somebody's card."""
+
+    def post(self, request, pk):
+        _user, err = require_app(request, AppKey.IDENTITY_CARDS)
+        if err:
+            return err
+        person = _person_or_404(pk, active_only=True)
+        if not person:
+            return Response({'error': 'That person is not on the directory.'}, status=404)
+        return save_photo(person, request.FILES.get('photo')) or Response(card(person))
+
+    def delete(self, request, pk):
+        _user, err = require_app(request, AppKey.IDENTITY_CARDS)
+        if err:
+            return err
+        person = _person_or_404(pk, active_only=True)
+        if not person:
+            return Response({'error': 'That person is not on the directory.'}, status=404)
+        clear_photo(person)
+        return Response(card(person))
+
+
+class DirectorySearchView(SessionRequiredAPIView):
+    """GET /api/idcard/directory/?q= - employees HR can make a card for,
+    with whether each already has one started and whether it is complete."""
+
+    def get(self, request):
+        _user, err = require_app(request, AppKey.IDENTITY_CARDS)
+        if err:
+            return err
+        from accounts.models import PortalUser
+        q = (request.query_params.get('q') or '').strip()
+        if len(q) < 2:
+            return Response([])
+        people = list(PortalUser.objects.filter(is_active=True)
+                      .filter(Q(name__icontains=q) | Q(employee_code__icontains=q)
+                              | Q(department__icontains=q) | Q(designation__icontains=q))
+                      .select_related('id_card').order_by('name')[:20])
+        out = []
+        for u in people:
+            d = getattr(u, 'id_card', None)
+            out.append({'id': u.pk, 'name': u.name, 'employeeCode': u.employee_code,
+                        'department': u.department, 'designation': u.designation,
+                        'card': 'none' if d is None else ('complete' if complete(d) else 'started')})
+        return Response(out)

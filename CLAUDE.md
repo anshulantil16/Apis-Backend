@@ -1865,6 +1865,12 @@ code**. Any signed-in employee; deliberately no AppKey (like Wishes).
   code. Any upload is re-encoded by Pillow to a 420x540 JPEG (EXIF-upright,
   centre-cropped to the passport ratio, ~50 KB); anything Pillow cannot read
   is refused, 8 MB max.
+- **HR can make or correct anybody's card** from the tool, behind the same
+  grant: `GET directory/?q=` (active people, with `card` none / started /
+  complete), `PATCH people/<id>/`, `POST|DELETE people/<id>/photo/`. These
+  go through the same `save_details()` / `save_photo()` as the employee's own
+  `/me/` endpoints, so the rules cannot differ; the employee sees the result
+  on their own card. Only active directory people - nobody off HRMS.
 - **Only complete cards reach the Identity Cards tool**, by request:
   `views.complete()` - photo, blood group, emergency number and mobile, as
   printed (an HRMS blood group or work number counts). The list, its counts
