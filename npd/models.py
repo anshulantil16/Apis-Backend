@@ -18,8 +18,8 @@ PHASES = [
     'Manufacturing Mode Division',
     'Feasibility Choice',
     'Recipe Finalization',
-    'Lab Trial',
     'CLT (Central Location Test)',
+    'Lab Test',
     'Packaging Development',
     'Artwork Development & Finalization',
     'Costing Finalization',
@@ -39,8 +39,8 @@ STAGE_STATUSES = [
     ['Machine availability', 'Availability of RM and ingredients', 'Packaging feasibility',
      'Tentative cost working for RM and PM'],
     ['Sample development', 'Internal sensory', 'Specification', 'Approval for recipe finalization'],
-    ['N.I. testing', 'Shelf-life study'],
     ['External sensory', 'Changes as per CLT report'],
+    ['N.I. testing', 'Shelf-life study'],
     # Packaging Development: the level (Primary / Secondary / Tertiary) is
     # asked first and stored apart (pack_level), so the same activities serve
     # all three; the form shows "Secondary packaging - Pack size" and so on.
@@ -268,7 +268,7 @@ def can_manage(user):
 # Stages that take attachments (photos, PDFs, decks), by stage name so the
 # list survives a reorder of PHASES.
 ATTACH_STAGES = [PHASES.index(n) for n in (
-    'Recipe Finalization', 'Lab Trial', 'CLT (Central Location Test)',
+    'Recipe Finalization', 'CLT (Central Location Test)', 'Lab Test',
     'Packaging Development', 'Artwork Development & Finalization', 'Costing Finalization',
 )]
 # Allowed extensions and the bytes each file must open with. pptx is a zip.

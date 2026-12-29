@@ -236,9 +236,9 @@ class NpdHodMail(NpdTracker):
         m = mail.outbox[0]
         html, kind = m.alternatives[0]
         self.assertEqual(kind, 'text/html')
-        self.assertIn('Stage 5: Lab Trial', html)
+        self.assertIn('Stage 5: CLT (Central Location Test)', html)
         self.assertIn('Shelf &lt;life&gt; ok', html)            # escaped
-        self.assertIn('== Stage 5: Lab Trial ==', m.body)       # plain-text copy too
+        self.assertIn('== Stage 5: CLT (Central Location Test) ==', m.body)       # plain-text copy too
 
     def test_mail_preview_only_where_debug_is_on(self):
         with override_settings(DEBUG=False):
@@ -512,7 +512,7 @@ class NpdStageDetailsAndBriefs(NpdTracker):
         r = self.client.get(f'{BASE}/products/', **self._auth(self.viewer)).json()
         self.assertEqual(len(r['phases']), 11)
         self.assertEqual(len(r['stageStatuses']), 11)
-        self.assertIn('Shelf-life study', r['stageStatuses'][4])
+        self.assertIn('Shelf-life study', r['stageStatuses'][5])
 
 
 import shutil
@@ -585,3 +585,23 @@ class NpdAttachments(TestCase):
         NpdProduct.objects.all().delete()
         import os
         self.assertFalse(os.path.exists(path))
+
+
+class SwapCltLabTestMigration(TestCase):
+    def test_stage_4_and_5_rows_change_places(self):
+        import importlib
+        from django.apps import apps
+        from .models import NpdAccess
+        mig = importlib.import_module('npd.migrations.0016_swap_clt_lab_test')
+        NpdProduct.objects.all().delete()
+        u = PortalUser.objects.create(email='o@apisindia.com', employee_code='E1', name='O')
+        p = NpdProduct.objects.create(sr=1, start_date=date(2026, 1, 1), product='X',
+                                      completed=[0, 1, 2, 3, 4], phase=5)
+        a = NpdUpdate.objects.create(product=p, phase=4, note='lab', on_date=date(2026, 1, 2))
+        b = NpdUpdate.objects.create(product=p, phase=5, note='clt', on_date=date(2026, 1, 2))
+        acc = NpdAccess.objects.create(product=p, user=u, level='edit', stages=[5, 7])
+        mig.swap(apps, None)
+        p.refresh_from_db(); a.refresh_from_db(); b.refresh_from_db(); acc.refresh_from_db()
+        self.assertEqual((a.phase, b.phase), (5, 4))
+        self.assertEqual((p.completed, p.phase), ([0, 1, 2, 3, 5], 4))
+        self.assertEqual(acc.stages, [4, 7])
