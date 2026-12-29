@@ -88,8 +88,18 @@ class IdentityCardsToolTests(TestCase):
         self.plain = PortalUser.objects.create(employee_code='EM0001', email='em@example.com', name='Employee')
         self.a = PortalUser.objects.create(employee_code='SL0101', email='a@example.com', name='Asha', department='Sales')
         self.b = PortalUser.objects.create(employee_code='SL0102', email='b@example.com', name='Bharat', department='IT')
-        IdCardDetails.objects.create(user=self.a, photo=views.passport_jpeg(png()), blood_group='A+')
-        IdCardDetails.objects.create(user=self.b, emergency_mobile='9000000002')
+        # Asha and Chetan: complete. Chetan's blood group comes from HRMS and
+        # his mobile is the HRMS work number - as printed on the card.
+        # Bharat: no photo. Divya: everything but the emergency number.
+        self.c = PortalUser.objects.create(employee_code='SL0103', email='c@example.com', name='Chetan',
+                                           department='Sales', office_mobile='9111111111',
+                                           hrms_raw={'BloodGroup': 'O Positive'})
+        self.d = PortalUser.objects.create(employee_code='SL0104', email='d@example.com', name='Divya', department='IT')
+        IdCardDetails.objects.create(user=self.a, photo=views.passport_jpeg(png()), blood_group='A+',
+                                     emergency_mobile='9000000001', mobile='9000000011')
+        IdCardDetails.objects.create(user=self.b, blood_group='B+', emergency_mobile='9000000002', mobile='9000000012')
+        IdCardDetails.objects.create(user=self.c, photo=views.passport_jpeg(png()), emergency_mobile='9000000003')
+        IdCardDetails.objects.create(user=self.d, photo=views.passport_jpeg(png()), blood_group='AB-', mobile='9000000014')
         self.auth = {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(self.admin)}'}
 
     def get(self, qs=''):
@@ -100,28 +110,29 @@ class IdentityCardsToolTests(TestCase):
         self.assertEqual(self.client.get('/api/idcard/all/', **plain).status_code, 403)
         self.assertEqual(self.client.get(f'/api/idcard/people/{self.a.pk}/', **plain).status_code, 403)
 
-    def test_every_saved_card_is_listed_with_a_small_photo(self):
+    def test_only_complete_cards_are_listed(self):
         body = self.get().json()
-        self.assertEqual(body['counts'], {'cards': 2, 'withPhoto': 1, 'withoutPhoto': 1,
-                                          'withBloodGroup': 1, 'withEmergency': 1})
-        asha = next(r for r in body['rows'] if r['name'] == 'Asha')
-        self.assertTrue(asha['thumb'].startswith('data:image/jpeg'))
+        self.assertEqual(body['counts'], {'cards': 2, 'incomplete': 2})
+        self.assertEqual(sorted(r['name'] for r in body['rows']), ['Asha', 'Chetan'])
+        chetan = next(r for r in body['rows'] if r['name'] == 'Chetan')
+        self.assertEqual((chetan['bloodGroup'], chetan['mobile']), ('O+', '9111111111'))
+        self.assertTrue(chetan['thumb'].startswith('data:image/jpeg'))
 
     def test_filters(self):
         from datetime import timedelta
         from django.utils import timezone
         today = timezone.localdate()
         self.assertEqual(self.get(f'?from={today}&to={today}').json()['counts']['cards'], 2)
-        self.assertEqual(self.get(f'?to={today - timedelta(days=1)}').json()['counts']['cards'], 0)
-        self.assertEqual([r['name'] for r in self.get('?photo=yes').json()['rows']], ['Asha'])
-        self.assertEqual([r['name'] for r in self.get('?q=it').json()['rows']], ['Bharat'])
+        self.assertEqual(self.get(f'?to={today - timedelta(days=1)}').json()['counts'], {'cards': 0, 'incomplete': 0})
+        self.assertEqual([r['name'] for r in self.get('?q=chet').json()['rows']], ['Chetan'])
+        self.assertEqual(self.get('?q=it').json()['counts'], {'cards': 0, 'incomplete': 2})
 
     def test_one_persons_full_card(self):
         body = self.client.get(f'/api/idcard/people/{self.a.pk}/', **self.auth).json()
         self.assertEqual(body['employeeCode'], 'SL0101')
         self.assertTrue(body['photo'].startswith('data:image/jpeg'))
 
-    def test_download_is_an_excel_of_the_same_filtered_cards(self):
+    def test_download_holds_only_complete_cards(self):
         import io
         import openpyxl
         from django.utils import timezone
@@ -134,10 +145,5 @@ class IdentityCardsToolTests(TestCase):
         self.assertIn(f'Identity-Cards_{today:%d-%m-%Y}_to_{today:%d-%m-%Y}.xlsx', r['Content-Disposition'])
         ws = openpyxl.load_workbook(io.BytesIO(r.content)).active
         names = [ws.cell(row=i, column=2).value for i in range(5, ws.max_row + 1)]
-        self.assertEqual(sorted(names), ['Asha', 'Bharat'])
-        self.assertEqual(len(ws._images), 1)        # Asha's photo, Bharat has none
-
-        r = self.client.get('/api/idcard/all/download/?photo=no', **self.auth)
-        ws = openpyxl.load_workbook(io.BytesIO(r.content)).active
-        self.assertEqual(ws.cell(row=5, column=2).value, 'Bharat')
-        self.assertEqual(ws.max_row, 5)
+        self.assertEqual(sorted(names), ['Asha', 'Chetan'])
+        self.assertEqual(len(ws._images), 2)

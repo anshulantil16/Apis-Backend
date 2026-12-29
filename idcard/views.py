@@ -6,7 +6,9 @@
   DELETE /api/idcard/me/photo/
 
 The Identity Cards tool (AppKey.IDENTITY_CARDS, superadmin or granted):
-  GET    /api/idcard/all/?from=&to=&q=&photo=yes|no   every saved card, thumbnails
+  GET    /api/idcard/all/?from=&to=&q=   every COMPLETE card (photo, blood group,
+                                         emergency no., mobile), thumbnails
+  GET    /api/idcard/all/download/       the same cards as .xlsx
   GET    /api/idcard/people/<id>/                     one person's card, full photo
 
 Only ever the caller's OWN card: the person comes from the session and no
@@ -193,8 +195,19 @@ def _day(value):
         return None
 
 
+def complete(d):
+    """A card the tool may list: photo, blood group, emergency number and
+    mobile all there - as they print on the card, so a blood group from HRMS
+    or the HRMS work number counts. Anything less is not ready to print."""
+    u = d.user
+    return bool(d.photo and d.emergency_mobile
+                and (d.blood_group or _blood((u.hrms_raw or {}).get('BloodGroup')))
+                and (d.mobile or u.office_mobile))
+
+
 def _filtered(q):
-    """The saved cards matching ?from=&to=&q=&photo=, newest first. One
+    """The COMPLETE cards matching ?from=&to=&q=, newest first, and how many
+    in the same range are not complete yet (counted, never listed). One
     function for the list and its download, so the file holds exactly what
     the screen shows."""
     qs = IdCardDetails.objects.select_related('user').order_by('-updated_at')
@@ -211,11 +224,13 @@ def _filtered(q):
         t = q['q'].strip()
         qs = qs.filter(Q(user__name__icontains=t) | Q(user__employee_code__icontains=t)
                        | Q(user__department__icontains=t) | Q(user__designation__icontains=t))
-    if q.get('photo') == 'yes':
-        qs = qs.exclude(photo=None)
-    elif q.get('photo') == 'no':
-        qs = qs.filter(photo=None)
-    return qs, start, end
+    ready, waiting = [], 0
+    for d in qs:
+        if complete(d):
+            ready.append(d)
+        else:
+            waiting += 1
+    return ready, waiting, start, end
 
 
 class AllIdCardsView(SessionRequiredAPIView):
@@ -223,17 +238,13 @@ class AllIdCardsView(SessionRequiredAPIView):
         _user, err = require_app(request, AppKey.IDENTITY_CARDS)
         if err:
             return err
-        qs, _start, _end = _filtered(request.query_params)
+        ready, waiting, _start, _end = _filtered(request.query_params)
 
         rows = []
-        total = with_photo = with_blood = with_emergency = 0
-        for d in qs:
+        total = len(ready)
+        for d in ready:
             u = d.user
-            total += 1
-            with_photo += bool(d.photo)
             blood = d.blood_group or _blood((u.hrms_raw or {}).get('BloodGroup'))
-            with_blood += bool(blood)
-            with_emergency += bool(d.emergency_mobile)
             if len(rows) >= LIST_LIMIT:
                 continue
             rows.append({
@@ -248,8 +259,7 @@ class AllIdCardsView(SessionRequiredAPIView):
         first = IdCardDetails.objects.order_by('updated_at').values_list('updated_at', flat=True).first()
         return Response({
             'rows': rows, 'limited': total > LIST_LIMIT,
-            'counts': {'cards': total, 'withPhoto': with_photo, 'withoutPhoto': total - with_photo,
-                       'withBloodGroup': with_blood, 'withEmergency': with_emergency},
+            'counts': {'cards': total, 'incomplete': waiting},
             'firstDay': timezone.localtime(first).date().isoformat() if first else None,
             'today': timezone.localdate().isoformat(),
         })
@@ -298,7 +308,7 @@ def workbook(qs, start, end, filters):
         u = d.user
         r = hr + n
         values = [
-            '' if d.photo else 'No photo', u.name, u.employee_code, u.department, u.designation,
+            '', u.name, u.employee_code, u.department, u.designation,
             u.location, _dmy(u.date_of_joining),
             d.blood_group or _blood((u.hrms_raw or {}).get('BloodGroup')),
             d.mobile or u.office_mobile, d.emergency_mobile,
@@ -333,12 +343,8 @@ class IdCardsDownloadView(SessionRequiredAPIView):
         if err:
             return err
         q = request.query_params
-        qs, start, end = _filtered(q)
-        words = []
-        if q.get('photo') == 'yes':
-            words.append('with photo')
-        elif q.get('photo') == 'no':
-            words.append('without photo')
+        qs, _waiting, start, end = _filtered(q)
+        words = ['complete cards only']
         if q.get('q'):
             words.append(f'search "{q["q"].strip()}"')
         data, _n = workbook(qs, start, end, ', '.join(words))

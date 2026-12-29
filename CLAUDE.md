@@ -1865,8 +1865,13 @@ code**. Any signed-in employee; deliberately no AppKey (like Wishes).
   code. Any upload is re-encoded by Pillow to a 420x540 JPEG (EXIF-upright,
   centre-cropped to the passport ratio, ~50 KB); anything Pillow cannot read
   is refused, 8 MB max.
+- **Only complete cards reach the Identity Cards tool**, by request:
+  `views.complete()` - photo, blood group, emergency number and mobile, as
+  printed (an HRMS blood group or work number counts). The list, its counts
+  and the Excel all go through `_filtered()`, which returns the complete
+  cards and only a COUNT of the rest (`counts.incomplete`).
 - **Identity Cards tool** (`AppKey.IDENTITY_CARDS`, superadmin or granted):
-  `/api/idcard/all/?from=&to=&q=&photo=yes|no` lists every saved card with a
+  `/api/idcard/all/?from=&to=&q=` lists every complete card with a
   84x108 thumbnail (cached per photo version; full photos for everyone would
   be tens of MB), counts over the whole filtered set, newest first, capped at
   1,000 rows. The dates are the day the card was last saved (`updated_at`),
