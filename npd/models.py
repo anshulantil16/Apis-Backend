@@ -263,3 +263,52 @@ def can_manage(user):
     if user.can_open(AppKey.NPD_FULL):
         return True
     return user.can_open(AppKey.NPD_TRACKER) and NpdManager.objects.filter(user=user).exists()
+
+
+# Stages that take attachments (photos, PDFs, decks), by stage name so the
+# list survives a reorder of PHASES.
+ATTACH_STAGES = [PHASES.index(n) for n in (
+    'Recipe Finalization', 'Lab Trial', 'CLT (Central Location Test)',
+    'Packaging Development', 'Artwork Development & Finalization', 'Costing Finalization',
+)]
+# Allowed extensions and the bytes each file must open with. pptx is a zip.
+ATTACH_MAGIC = {
+    'jpg': [b'\xff\xd8\xff'], 'jpeg': [b'\xff\xd8\xff'],
+    'png': [b'\x89PNG\r\n\x1a\n'],
+    'pdf': [b'%PDF'],
+    'pptx': [b'PK\x03\x04'],
+}
+ATTACH_MAX_BYTES = 25 * 1024 * 1024
+
+
+def _attach_path(instance, filename):
+    # Never served from /media/ (config/urls.py blocks media/npd/); read
+    # through NpdAttachmentFileView, which checks the caller may see the product.
+    import uuid
+    ext = filename.rsplit('.', 1)[-1].lower()
+    return f'npd/{instance.product_id}/{uuid.uuid4().hex}.{ext}'
+
+
+class NpdAttachment(models.Model):
+    """A file attached to one stage of one product."""
+    product = models.ForeignKey(NpdProduct, on_delete=models.CASCADE, related_name='attachments')
+    phase = models.PositiveSmallIntegerField()
+    file = models.FileField(upload_to=_attach_path, max_length=255)
+    name = models.CharField(max_length=255)          # the name it was uploaded with
+    size = models.PositiveIntegerField(default=0)
+    by = models.ForeignKey(PortalUser, null=True, blank=True, on_delete=models.SET_NULL,
+                           related_name='npd_attachments')
+    by_name = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
+
+
+def _drop_file(sender, instance, **kwargs):
+    # A product removed (or a Reset) cascades here; take the file with the row.
+    if instance.file:
+        instance.file.delete(save=False)
+
+
+models.signals.post_delete.connect(_drop_file, sender=NpdAttachment)

@@ -1345,6 +1345,14 @@ then loads it into the FSSAI reminder exactly as the page's upload does
   product with its updates and rights. **NPD HOD only** (`is_hod`) -- not
   super admins -- and the button shows only when the list says `canReset`.
   The HOD list is kept; the counts go to the activity log.
+- **Stage attachments** (`NpdAttachment`, migration `npd/0015`): files at
+  Recipe, Lab Trial, CLT, Packaging, Artwork and Costing only
+  (`ATTACH_STAGES`). `.jpg/.png/.pdf/.pptx`, checked by extension **and**
+  opening bytes, 25 MB max. Upload `POST products/<id>/stages/<n>/files/`
+  needs edit rights at that stage; `GET products/<id>/files/<fid>/` streams
+  it to anyone who can see the product; DELETE is the uploader or a manager.
+  Stored under `media/npd/`, which `config/urls.py` refuses to serve. Removing
+  a product or Reset deletes the files too (post_delete signal). No HOD mail.
 - The HOD mail is **HTML with a plain-text copy** (`notify.build()`): the
   stage name sits on the highlighted box with the note, then a details table.
   `GET /api/npd/mail-preview/[?id=<update>][&format=text]` renders it, **only

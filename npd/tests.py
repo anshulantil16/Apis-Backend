@@ -513,3 +513,75 @@ class NpdStageDetailsAndBriefs(NpdTracker):
         self.assertEqual(len(r['phases']), 11)
         self.assertEqual(len(r['stageStatuses']), 11)
         self.assertIn('Shelf-life study', r['stageStatuses'][4])
+
+
+import shutil
+import tempfile
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+
+from .models import ATTACH_STAGES, PHASES, NpdAttachment
+
+_MEDIA = tempfile.mkdtemp()
+
+
+@override_settings(MEDIA_ROOT=_MEDIA)
+class NpdAttachments(TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        shutil.rmtree(_MEDIA, ignore_errors=True)
+
+    def setUp(self):
+        NpdProduct.objects.all().delete()
+        self.owner = PortalUser.objects.create(email='o@apisindia.com', employee_code='E1',
+                                               name='Owner', app_access=[AppKey.NPD_TRACKER])
+        self.other = PortalUser.objects.create(email='v@apisindia.com', employee_code='E2',
+                                               name='Other', app_access=[AppKey.NPD_TRACKER])
+        self.p = NpdProduct.objects.create(sr=1, start_date=date(2026, 1, 1), product='Honey', owner=self.owner)
+        self.clt = PHASES.index('CLT (Central Location Test)')
+
+    def _auth(self, user):
+        return {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(user)}'}
+
+    def _up(self, user, stage, name, body):
+        return self.client.post(f'{BASE}/products/{self.p.id}/stages/{stage}/files/',
+                                {'file': SimpleUploadedFile(name, body)}, **self._auth(user))
+
+    def test_attach_download_and_remove(self):
+        self.assertEqual(len(ATTACH_STAGES), 6)
+        r = self._up(self.owner, self.clt, 'report.pdf', b'%PDF-1.4 hello')
+        self.assertEqual(r.status_code, 200, r.content)
+        a = r.json()['attachments'][0]
+        self.assertEqual((a['name'], a['phase'], a['canDelete']), ('report.pdf', self.clt, True))
+        url = f'{BASE}/products/{self.p.id}/files/{a["id"]}/'
+        got = self.client.get(url, **self._auth(self.owner))
+        self.assertEqual(got.status_code, 200)
+        self.assertEqual(b''.join(got.streaming_content), b'%PDF-1.4 hello')
+        # Somebody who cannot see the product gets nothing, not even that it exists.
+        self.assertEqual(self.client.get(url, **self._auth(self.other)).status_code, 404)
+        self.assertEqual(self.client.get(f'/media/{NpdAttachment.objects.get().file.name}').status_code, 404)
+        path = NpdAttachment.objects.get().file.path
+        self.assertEqual(self.client.delete(url, **self._auth(self.owner)).status_code, 200)
+        self.assertFalse(NpdAttachment.objects.exists())
+        import os
+        self.assertFalse(os.path.exists(path))
+
+    def test_only_allowed_stages_types_and_real_files(self):
+        self.assertEqual(self._up(self.owner, 0, 'a.pdf', b'%PDF-1').status_code, 404)     # Brief stage
+        self.assertEqual(self._up(self.owner, self.clt, 'a.docx', b'PK\x03\x04').status_code, 400)
+        self.assertEqual(self._up(self.owner, self.clt, 'a.png', b'<svg>').status_code, 400)
+        self.assertEqual(self._up(self.other, self.clt, 'a.pdf', b'%PDF-1').status_code, 403)
+        for name, body in (('a.jpg', b'\xff\xd8\xff\xe0x'), ('a.PNG', b'\x89PNG\r\n\x1a\nx'),
+                           ('d.pptx', b'PK\x03\x04x')):
+            self.assertEqual(self._up(self.owner, self.clt, name, body).status_code, 200, name)
+
+    def test_a_held_product_takes_no_files_and_reset_removes_them(self):
+        self._up(self.owner, self.clt, 'a.pdf', b'%PDF-1')
+        path = NpdAttachment.objects.get().file.path
+        self.p.halt = 'hold'
+        self.p.save()
+        self.assertEqual(self._up(self.owner, self.clt, 'b.pdf', b'%PDF-1').status_code, 400)
+        NpdProduct.objects.all().delete()
+        import os
+        self.assertFalse(os.path.exists(path))
