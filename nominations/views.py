@@ -10,6 +10,8 @@
   GET  /api/nominations/cycles/             every month's window (superadmin)
   POST /api/nominations/cycles/             create or change one (superadmin)
   POST /api/nominations/cycles/announce/    publish or unpublish a month (superadmin)
+  POST /api/nominations/cycles/clear/       undo one person's send (superadmin)
+  POST /api/nominations/cycles/reset/       delete a whole month (superadmin, typed word)
 
 Open to every signed-in employee, like Wishes - nominating a colleague is not
 a tool somebody is granted.
@@ -518,6 +520,96 @@ class AnnounceView(SessionRequiredAPIView):
                      summary=f'Nominations {month} results '
                              f'{"announced to everybody" if on else "taken back from everybody"}')
         return Response(_cycle_row(c))
+
+
+def _not_while_announced(c, what):
+    """Refuse to change a month whose results are already published.
+
+    Deleting nominations out from under an announcement leaves a published
+    result describing a count that no longer exists, and nothing afterwards
+    could say that had happened. Taking the announcement back first is one
+    press and makes the sequence deliberate.
+    """
+    if c is not None and c.announced:
+        return _err(f'{what} after the results were announced would change what people have '
+                    f'already been shown. Take the announcement back first.')
+    return None
+
+
+class ClearPersonView(SessionRequiredAPIView):
+    """Undo one employee's send, so they can nominate again.
+
+    Sending is once a month and there is no unlock anywhere else, so this is
+    the answer to the mis-click -- which, across ~690 people, happens. It
+    deletes that person's rows for the month and nothing else; their next
+    send is a fresh one.
+    """
+
+    def post(self, request):
+        actor, err = _superadmin(request)
+        if err:
+            return err
+        data = request.data or {}
+        month = (data.get('month') or '').strip()
+        try:
+            pid = int(data.get('personId'))
+        except (TypeError, ValueError):
+            return _err('Pick the colleague whose nominations should be cleared.')
+        if not (len(month) == 7 and month[4] == '-'):
+            return _err('Pick the month as YYYY-MM.')
+
+        shut = _not_while_announced(Cycle.for_month(month), 'Clearing a submission')
+        if shut:
+            return shut
+
+        person = PortalUser.objects.filter(pk=pid).first()
+        if person is None:
+            return _err('That colleague is not on the directory.')
+        rows = Nomination.objects.filter(month=month, nominator=person)
+        n = rows.count()
+        if not n:
+            return _err(f'{person.name} has not sent anything for {month_label(month)}.')
+        rows.delete()
+        log_activity(actor, 'deleted', obj=person, request=request,
+                     summary=f'Cleared {person.name}\'s {n} nominations for '
+                             f'{month_label(month)} so they can send again')
+        return Response({'cleared': n, 'person': _person(person), 'month': month})
+
+
+class ResetCycleView(SessionRequiredAPIView):
+    """Delete every nomination in a month.
+
+    **The typed word is the guard**, the same shape as the NPD tracker's
+    reset: this is not recoverable and a button somebody can reach by
+    mis-aiming is not enough in front of it. The Cycle row itself is kept --
+    its dates and its title are not the thing being thrown away.
+    """
+
+    def post(self, request):
+        actor, err = _superadmin(request)
+        if err:
+            return err
+        data = request.data or {}
+        month = (data.get('month') or '').strip()
+        if not (len(month) == 7 and month[4] == '-'):
+            return _err('Pick the month as YYYY-MM.')
+        if (data.get('confirm') or '') != 'RESET':
+            return _err('Type RESET to confirm. This cannot be undone.')
+
+        shut = _not_while_announced(Cycle.for_month(month), 'Deleting a month')
+        if shut:
+            return shut
+
+        rows = Nomination.objects.filter(month=month)
+        n = rows.count()
+        if not n:
+            return _err(f'There is nothing to delete in {month_label(month)}.')
+        people = rows.values('nominator_id').distinct().count()
+        rows.delete()
+        log_activity(actor, 'deleted', object_type='cycle', request=request,
+                     summary=f'RESET nominations for {month_label(month)}: deleted {n} '
+                             f'nominations sent by {people} colleagues')
+        return Response({'deleted': n, 'people': people, 'month': month})
 
 
 def workbook(data):

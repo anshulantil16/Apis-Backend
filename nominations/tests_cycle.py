@@ -204,3 +204,82 @@ class WinnerTests(Base):
         self.assertEqual([x['value']['key'] for x in value_winners([])],
                          ['unity', 'passion', 'learning', 'integrity', 'customer',
                           'transformation', 'commitment', 'creativity'])
+
+
+class ResetTests(Base):
+    """The two destructive controls. Both superadmin, both logged, and
+    neither allowed to pull the ground out from under a published result."""
+
+    def setUp(self):
+        super().setUp()
+        self.put(self.pick(3))                       # me sends three
+        self.put(self.pick(2), user=self.hr)         # hr sends two
+
+    def clear(self, pid, user=None, month=None):
+        return self.client.post(f'{BASE}/cycles/clear/',
+                                {'month': month or self.month, 'personId': pid},
+                                content_type='application/json', **self.auth(user or self.boss))
+
+    def reset(self, confirm='RESET', user=None):
+        return self.client.post(f'{BASE}/cycles/reset/',
+                                {'month': self.month, 'confirm': confirm},
+                                content_type='application/json', **self.auth(user or self.boss))
+
+    def test_clearing_one_person_frees_them_to_send_again(self):
+        """Sending is once a month and there is no unlock anywhere else, so
+        this is the answer to a mis-click."""
+        r = self.clear(self.me.pk)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()['cleared'], 3)
+        self.assertFalse(Nomination.objects.filter(nominator=self.me).exists())
+        # ...and nobody else was touched.
+        self.assertEqual(Nomination.objects.filter(nominator=self.hr).count(), 2)
+        # The lock is off and a fresh send works.
+        self.assertFalse(self.client.get(f'{BASE}/me/', **self.auth(self.me)).json()['locked'])
+        self.assertEqual(self.put(self.pick(2)).status_code, 200)
+
+    def test_clearing_somebody_who_sent_nothing_says_so(self):
+        r = self.clear(self.p[0].pk)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn('has not sent anything', r.json()['error'])
+
+    def test_reset_deletes_the_whole_month_and_keeps_the_cycle(self):
+        Cycle.objects.create(month=self.month, title='December drive')
+        r = self.reset()
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()['deleted'], 5)
+        self.assertEqual(r.json()['people'], 2)
+        self.assertEqual(Nomination.objects.filter(month=self.month).count(), 0)
+        # The dates and the name are not the thing being thrown away.
+        self.assertEqual(Cycle.objects.get(month=self.month).title, 'December drive')
+
+    def test_reset_needs_the_typed_word(self):
+        for bad in ('', 'reset', 'yes', 'RESET '):
+            self.assertEqual(self.reset(confirm=bad).status_code, 400, bad)
+        self.assertEqual(Nomination.objects.count(), 5)
+
+    def test_neither_may_run_while_the_results_are_announced(self):
+        """Deleting rows out from under an announcement would leave a
+        published result describing a count that no longer exists."""
+        Cycle.objects.create(month=self.month, announced_at=timezone.now())
+        for r in (self.reset(), self.clear(self.me.pk)):
+            self.assertEqual(r.status_code, 400)
+            self.assertIn('announcement back', r.json()['error'])
+        self.assertEqual(Nomination.objects.count(), 5)
+
+    def test_taking_the_announcement_back_lets_them_run(self):
+        c = Cycle.objects.create(month=self.month, announced_at=timezone.now())
+        c.announced_at = None
+        c.save()
+        self.assertEqual(self.reset().status_code, 200)
+
+    def test_both_are_superadmin_only(self):
+        for user in (self.me, self.hr):
+            self.assertEqual(self.reset(user=user).status_code, 403)
+            self.assertEqual(self.clear(self.me.pk, user=user).status_code, 403)
+        self.assertEqual(Nomination.objects.count(), 5)
+
+    def test_an_empty_month_has_nothing_to_reset(self):
+        self.assertEqual(
+            self.client.post(f'{BASE}/cycles/reset/', {'month': '2020-01', 'confirm': 'RESET'},
+                             content_type='application/json', **self.auth(self.boss)).status_code, 400)

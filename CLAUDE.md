@@ -1827,3 +1827,23 @@ from the rows it already holds.
 
 `?q=` is kept for anything that wants the server to match, and still needs
 two letters.
+
+### The two ways to undo, and what guards each
+
+Sending is once a month and there is no unlock inside the form, so both of
+these are superadmin-only and both are written to `ActivityLog` with counts.
+
+- **`cycles/clear/`** deletes one person's rows for a month so they can send
+  again. This is the answer to a mis-click, which across ~690 people happens;
+  without it the only remedy was a Django-admin delete.
+- **`cycles/reset/`** deletes every nomination in a month. **The typed word
+  `RESET` is the guard**, the same shape as the NPD tracker's reset: it is
+  not recoverable and a button somebody can reach by mis-aiming is not enough
+  in front of it. The `Cycle` row survives — its dates and its title are not
+  the thing being thrown away.
+
+**Neither may run while the month is announced** (`_not_while_announced`).
+Deleting rows out from under a published result leaves an announcement
+describing a count that no longer exists, and nothing afterwards could say
+that had happened. Taking the announcement back is one press and makes the
+sequence deliberate.
