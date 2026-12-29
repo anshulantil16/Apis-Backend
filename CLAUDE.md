@@ -1125,37 +1125,51 @@ whose end date cannot be read is reported back, never guessed.
   CC'd person gets one copy rather than one per recipient. A test send never
   carries it, and an address already in the recipients is dropped from it.
 
-## The punch popup (`attendance/punch_today.py`) is a pilot, gated by department
+## The punch popup (`attendance/punch_today.py`) — now everyone, one switch
 
 `GET /api/attendance/my-punch/` answers the caller's **own** punch for today
 and when their 8 h 30 min ends. The employee code comes from the session, never
 from the request, and the upstream API key never reaches the browser or a log.
 
-**It is off unless the server asks for it.** `PUNCH_POPUP_ENABLED` defaults to
-off, so a server that says nothing serves nobody — deliberately that way round,
-because the server that says nothing is the live portal and this decides
-whether a popup lands in front of everyone who signs in. QA carries
-`PUNCH_POPUP_ENABLED=1`; the portal carries nothing until the pilot is signed
-off. The code therefore ships to both and runs on one.
+**It is off unless the server asks for it, and that switch outlived the
+pilot.** `PUNCH_POPUP_ENABLED` defaults to off, so a server that says nothing
+serves nobody — deliberately that way round, because this decides whether a
+popup lands in front of everyone who signs in and no deploy should opt a
+server in. **It is a per-server `.env` line, so opening the popup to everyone
+in code does nothing on a server that has not set it.** QA carries
+`PUNCH_POPUP_ENABLED=1`. The live portal needs the same line adding before
+anybody there sees the popup at all.
 
-**Where it is on, it serves Information Technology and People & Culture
-only.** The list is `PUNCH_DEPARTMENTS` in that module and it is the
-**only** copy — anyone else gets `403 {"allowed": false}` and the two frontend
-pieces render nothing at all for that. Do not add a second list in TypeScript:
-the browser cannot be the authority on who a feature is for, and two lists are
-how one of them goes stale.
+**The department pilot is over.** It ran for Information Technology and
+People & Culture, was tested, and was opened to **every employee** on
+29-12-2026. `PUNCH_DEPARTMENTS` is now an **empty frozenset, which the gate
+reads as "everybody"** — `may_see_punch` returns True for any department,
+including a blank one (29 head-office records have no department filled in and
+they are served too).
 
-Matching is deliberately tolerant. `PortalUser.department` holds whatever HRMS's
-own Department column says, which is **not** the canonical list in
-`pms/welcome_aboard.py` that People & Culture maintain for forms. `_dept_key()`
-lowercases, turns `&` into "and" and drops punctuation, so `IT`, `I.T.`,
-`Information Technology (IT)`, `HR`, `Human Resources` and `P&C` all land on a
-key in the set. It is an **exact match on that key, never a substring** — a
-substring rule let "Admin & Facilities" in as "Admin" and "IT Hardware Sales"
-in as "IT". Widening the pilot means adding keys here and nothing else.
+**Empty rather than deleted, and that is the point.** The pilot's spellings
+move to `PILOT_DEPARTMENTS`, which is still in the file and still tested.
+Narrowing the popup again — to one plant, to one shift — is then copying one
+name into `PUNCH_DEPARTMENTS`, not rewriting and re-testing a gate under
+whatever pressure made the narrowing necessary. A test pins that the gate
+still *works* when a set is put back, because a mechanism nothing exercises
+rots silently and the day somebody needs it they discover it never did.
 
-`HR` / `Human Resources` are in the set because the department was renamed to
-People & Culture and the HRMS column was not necessarily renamed with it.
+The spellings were the expensive part, which is why they are kept rather than
+thrown away. `PortalUser.department` holds whatever HRMS's own Department
+column says, which is **not** the canonical list in `pms/welcome_aboard.py`
+that People & Culture maintain for forms. `_dept_key()` lowercases, turns `&`
+into "and" and drops punctuation, so `IT`, `I.T.`, `Information Technology
+(IT)`, `HR`, `Human Resources` and `P&C` all land on one key. It is an
+**exact match on that key, never a substring** — a substring rule let "Admin &
+Facilities" in as "Admin" and "IT Hardware Sales" in as "IT", and the test
+still proves those near-misses stay out of the set. `HR` / `Human Resources`
+are in it because the department was renamed to People & Culture and the HRMS
+column was not necessarily renamed with it.
+
+**Still exactly one copy, and still not in TypeScript.** The browser cannot be
+the authority on who a feature is for. The two frontend pieces render nothing
+for a `403 {"allowed": false}` and that is the whole of their knowledge.
 
 A refused caller learns nothing about the attendance system — not even whether
 it is configured.
@@ -1663,3 +1677,51 @@ slip's own two questions.
 - Migration `nominations/0001` depends on `accounts/0023_wish` **by hand**:
   the generator on one laptop picked an untracked local accounts migration,
   which QA does not have. Check that dependency if it is ever regenerated.
+
+### Both people are snapshotted, and that is what the results read
+
+`Nomination` keeps `nominee_name/code/department/designation` and
+`nominator_name/code/department` beside the two foreign keys, written by
+`models.snapshot()` on every save. Migration `0002` adds the columns and
+**backfills the rows that were already there** — without that step a month's
+results would be a table of blank names for exactly the rows that came first.
+
+**The FKs alone made a past month's results a live query against today's
+directory.** `results()` read `n.nominee.name`, so an HRMS rename or a
+transfer silently rewrote a month that had already been announced: the Excel
+sent to P&C in January would disagree with the screen in March and neither
+would be wrong. `on_delete=CASCADE` is the sharper end of the same problem — a
+deleted account takes a closed month's rows with it. This is why
+`accounts.Wish` snapshots `sender_name`, and the reason is stronger here,
+because this table is read, exported and announced months later.
+
+Both halves are load-bearing and neither replaces the other: the snapshot is
+what the results and the Excel read, the FK is what the uniqueness rule and
+"my own nominations" need. `_snapshot_person()` falls back to the live row
+only where a column is blank. A re-save rewrites the snapshot, which is right
+— saving replaces the month's whole set, so those rows are new ones.
+
+### Participation is a different question from results
+
+`GET /participation/` (same `NOMINATIONS_RESULTS` grant) answers how many
+people **took part**, which the results cannot: somebody who nominated nobody
+leaves no row behind, so a share computed from the results counts only the
+people who took part and always reads 100%.
+
+**The ~50 people HRMS holds no email address for are counted apart and never
+listed as yet to nominate.** They cannot sign in, so putting them on that list
+produces a reminder list naming colleagues nobody can chase. They can still
+*be* nominated. The screen says all of this; the fix is an address in HRMS.
+
+`GET /departments/` lists the directory's departments with head counts so the
+picker can be **browsed** rather than only searched — a search box with nothing
+typed into it is what makes a directory of 664 feel empty, and most people
+cannot spell the name of a colleague two plants away. Browsing one department
+is capped at `BROWSE_LIMIT` (250) rather than the search's 20: it is a known,
+bounded list somebody reads to the end.
+
+**There are no employee photographs anywhere in this system.** HRMS sends no
+photo field, and the only photos the portal holds are on
+`accounts.TreeProfile`, keyed by an org-chart slug that cannot be joined back
+to an employee code. The page draws initials on a colour derived from the
+employee code and says so, rather than implying a missing picture.

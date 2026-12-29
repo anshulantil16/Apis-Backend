@@ -28,10 +28,14 @@ Two gates, both here, both answered with a 403 the browser renders nothing
 for -- so there is one place to widen when the pilot ends, not two that can
 disagree:
 
-1. settings.PUNCH_POPUP_ENABLED -- off unless the server sets it. QA has it
-   on; the live portal does not, so the whole feature is dark there while it
-   is being tested, even though the code ships.
-2. PUNCH_DEPARTMENTS -- Information Technology and People & Culture only.
+1. settings.PUNCH_POPUP_ENABLED -- off unless the server sets it. It is the
+   master switch and it stays: a server that says nothing serves nobody.
+2. PUNCH_DEPARTMENTS -- **now empty, which means every employee.** The pilot
+   ran for Information Technology and People & Culture, was tested, and was
+   opened to the whole company on 29-12-2026. The pilot's own spellings are
+   kept below as PILOT_DEPARTMENTS so narrowing it again is one line rather
+   than a rewrite -- put a set back into PUNCH_DEPARTMENTS and the gate
+   closes to it.
 """
 import logging
 import re
@@ -72,9 +76,13 @@ def _dept_key(value):
     return ' '.join(re.sub(r'[^a-z0-9]+', ' ', s).split())
 
 
-# The pilot's two departments, with the spellings HRMS might be using for
-# each. Anything not in here gets a 403 and sees nothing at all.
-PUNCH_DEPARTMENTS = {
+# The departments the pilot ran for, with the spellings HRMS might be using
+# for each. **Kept, but no longer in force** -- see PUNCH_DEPARTMENTS below.
+# This is the set to copy back if the popup ever has to be narrowed again,
+# and the spellings are the part that took measuring: HRMS holds whatever its
+# own admin typed, so "IT", "I.T.", "Information Technology (IT)", "HR" and
+# "P&C" all had to be enumerated.
+PILOT_DEPARTMENTS = frozenset({
     # Information Technology
     'information technology', 'information technology it', 'it', 'it department',
     'i t', 'information systems',   # 'i t' is how "I.T." comes out of _dept_key
@@ -82,13 +90,31 @@ PUNCH_DEPARTMENTS = {
     # the HRMS column was not necessarily updated with it).
     'people and culture', 'p and c', 'people and culture department',
     'hr', 'human resource', 'human resources', 'hr department',
-}
+})
+
+# **Empty means every employee**, and that is the live state: the pilot was
+# tested on the two departments above and opened to the whole company.
+#
+# Empty rather than deleted, because the department gate is the thing that
+# would have to come back if the popup ever needs narrowing -- to one plant,
+# to one shift -- and a mechanism that still exists is a one-line change,
+# while one that was torn out has to be rewritten and re-tested under
+# whatever pressure made it necessary. The master switch above is unchanged
+# and is still what keeps a server that was told nothing dark.
+PUNCH_DEPARTMENTS = frozenset()
 
 
 def may_see_punch(user):
-    """Is the pilot running on this server, and is this employee in it?"""
+    """Is the popup running on this server, and may this employee see it?
+
+    With PUNCH_DEPARTMENTS empty the second question is "yes" for everybody,
+    which is the live state. The switch is still asked first, so a server
+    that has not set PUNCH_POPUP_ENABLED serves nobody.
+    """
     if not getattr(settings, 'PUNCH_POPUP_ENABLED', False):
         return False
+    if not PUNCH_DEPARTMENTS:
+        return True
     return _dept_key(getattr(user, 'department', '')) in PUNCH_DEPARTMENTS
 
 
