@@ -9,4 +9,6 @@ urlpatterns = [
     path('results/', views.ResultsView.as_view()),
     path('results/download/', views.ResultsDownloadView.as_view()),
     path('participation/', views.ParticipationView.as_view()),
+    path('cycles/', views.CyclesView.as_view()),
+    path('cycles/announce/', views.AnnounceView.as_view()),
 ]

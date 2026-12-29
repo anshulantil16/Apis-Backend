@@ -1725,3 +1725,56 @@ photo field, and the only photos the portal holds are on
 `accounts.TreeProfile`, keyed by an org-chart slug that cannot be joined back
 to an employee code. The page draws initials on a colour derived from the
 employee code and says so, rather than implying a missing picture.
+
+### Cycles: the window, and who may read a result
+
+`Cycle` is one row per month — `opens_on`, `closes_on`, and `announced_at`.
+Migration `0003` creates it and touches nothing else.
+
+**A month with no `Cycle` row is open, with no closing date.** That is how
+the activity behaved before cycles existed, so applying the migration changes
+nothing and nobody is locked out by a table that happens to be empty. A
+superadmin opts into the control by creating a row; absence is not a closed
+door, and a closed door should never be something nobody chose. A row with a
+title and no dates is open too — setting a name must not accidentally shut
+the window.
+
+**The window is enforced on `PUT me/`, not on the page.** A tab left open
+since yesterday would otherwise still save. `closes_on` is inclusive.
+
+**Three answers to "may I read the results", not two** (`_may_read_results`):
+
+- the `NOMINATIONS_RESULTS` grant or a superadmin — any month, in full;
+- every signed-in employee — an **announced** month only, and **without the
+  `by` list**;
+- anybody else — 403.
+
+`by` is dropped **on the server** (`results(month, with_by=False)`), not
+hidden on the page, so a reader of the network tab learns no more than a
+reader of the screen. The counts are what gets announced; who nominated whom
+was never part of it. The .xlsx stays grant-only for the same reason.
+
+**Announcing is superadmin only, and deliberately not a new `AppKey`.**
+Deciding when the company sees a result is an administrator's act; the
+results grant lets P&C read the standings early, which is a different
+question with its own answer. It is reversible — the commonest reason to
+announce is a mistake about which month — and both directions are written to
+`ActivityLog`.
+
+`CyclesView.get` lists every month that **has nominations**, not only months
+with a row, so a month somebody nominated in before cycles existed can still
+be given a window and announced.
+
+### The winner of each value
+
+`value_winners()` returns all eight values with the most-nominated person for
+each. Two rules:
+
+- **A tie returns everybody tied, with `tied: true`.** Two people on four
+  Integrity votes is a real outcome and the screen has to say so. Breaking it
+  by sort order would hand somebody an award the data does not give them, and
+  nothing afterwards could tell that it had happened.
+- **A value nobody was nominated for returns an empty list, not an omission**,
+  so all eight always render and "nobody yet" is visible.
+
+It is the first sheet of the .xlsx, because it is the announcement.

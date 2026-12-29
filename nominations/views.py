@@ -7,10 +7,26 @@
   GET  /api/nominations/results/?month=     everybody's picks, counted (granted)
   GET  /api/nominations/participation/?month=   who has nominated and who has not (granted)
   GET  /api/nominations/results/download/?month=   the results as .xlsx
+  GET  /api/nominations/cycles/             every month's window (superadmin)
+  POST /api/nominations/cycles/             create or change one (superadmin)
+  POST /api/nominations/cycles/announce/    publish or unpublish a month (superadmin)
 
 Open to every signed-in employee, like Wishes - nominating a colleague is not
-a tool somebody is granted. Reading the results is: AppKey
-NOMINATIONS_RESULTS, or a superadmin.
+a tool somebody is granted.
+
+**Who sees the results, and when.** Three answers, not two:
+
+- the `NOMINATIONS_RESULTS` grant, or a superadmin: always, with the `by`
+  list naming who nominated whom;
+- every signed-in employee: only once a superadmin has **announced** that
+  month (`Cycle.announced_at`), and **without** the `by` list - the counts
+  are the announcement, who voted for whom is not;
+- anybody else: not at all.
+
+The announcement is the point of the cycle. A month's standings while it is
+still running are a half-finished count that changes under people, and
+publishing them turns the activity into a running scoreboard; a result is
+published once, deliberately, by somebody who decided it was time.
 
 The rules are the server's, the page only mirrors them: 2 to 6 colleagues a
 month, each with 1 to 4 of the 8 values, nobody twice, never yourself, and
@@ -37,8 +53,10 @@ from rest_framework.response import Response
 from accounts.auth import SessionRequiredAPIView, require_app, require_user
 from accounts.models import AppKey, PortalUser
 
+from accounts.moderation import log_activity
+
 from .models import (MAX_NOMINEES, MAX_VALUES, MIN_NOMINEES, VALUE_KEYS, VALUES,
-                     Nomination, snapshot)
+                     Cycle, Nomination, snapshot)
 
 PEOPLE_LIMIT = 20
 # Browsing one department is a different question from searching by name: the
@@ -80,6 +98,42 @@ def _err(msg, status=400):
     return Response({'error': msg}, status=status)
 
 
+def _cycle_block(month):
+    """What the page needs to know about this month's window.
+
+    A month with no Cycle row is open with no closing date -- the behaviour
+    before cycles existed. See Cycle's docstring for why absence is not a
+    closed door.
+    """
+    c = Cycle.for_month(month)
+    if c is None:
+        return {'exists': False, 'title': '', 'opensOn': None, 'closesOn': None,
+                'isOpen': True, 'whyShut': '', 'announced': False,
+                'announcedAt': None, 'announcedBy': ''}
+    return {
+        'exists': True, 'title': c.title,
+        'opensOn': c.opens_on.isoformat() if c.opens_on else None,
+        'closesOn': c.closes_on.isoformat() if c.closes_on else None,
+        'isOpen': c.is_open(), 'whyShut': c.why_shut(),
+        'announced': c.announced,
+        'announcedAt': c.announced_at.isoformat() if c.announced_at else None,
+        'announcedBy': c.announced_by_name,
+    }
+
+
+def _may_read_results(user, month):
+    """(allowed, with_the_by_list).
+
+    The grant reads any month in full. Everybody else reads an announced
+    month without the `by` list, because the counts are what was announced
+    and who nominated whom was never part of it.
+    """
+    if user.can_open(AppKey.NOMINATIONS_RESULTS):
+        return True, True
+    c = Cycle.for_month(month)
+    return (bool(c and c.announced)), False
+
+
 def _form(user):
     month = this_month()
     mine = (Nomination.objects.filter(month=month, nominator=user)
@@ -91,6 +145,12 @@ def _form(user):
         'nominations': [{'person': _person(n.nominee), 'values': n.values} for n in mine],
         'savedAt': saved.isoformat() if saved else None,
         'canSeeResults': user.can_open(AppKey.NOMINATIONS_RESULTS),
+        # Every employee gets the Results tab once the month is announced,
+        # and nothing else: the page asks the server again and the server
+        # decides again. This only says whether to draw the tab.
+        'resultsPublic': _may_read_results(user, month)[0],
+        'canManage': bool(user.is_superadmin),
+        'cycle': _cycle_block(month),
         'me': _person(user),
     }
 
@@ -106,6 +166,13 @@ class MyNominationsView(SessionRequiredAPIView):
         user, err = require_user(request)
         if err:
             return err
+        month = this_month()
+        cycle = Cycle.for_month(month)
+        if cycle is not None and not cycle.is_open():
+            # The server is the authority on the window, not the page: a tab
+            # left open since yesterday would otherwise still save.
+            return _err(cycle.why_shut() or 'Nominations are closed for this month.')
+
         rows = (request.data or {}).get('nominations')
         if not isinstance(rows, list):
             return _err('Send the colleagues you are nominating.')
@@ -135,7 +202,6 @@ class MyNominationsView(SessionRequiredAPIView):
         if len(people) != len(picks):
             return _err('One of those colleagues is not on the directory any more. Pick again.')
 
-        month = this_month()
         with transaction.atomic():
             Nomination.objects.filter(month=month, nominator=user).delete()
             Nomination.objects.bulk_create([
@@ -197,7 +263,28 @@ def _months():
     return [{'key': m, 'label': month_label(m)} for m in sorted(have, reverse=True)]
 
 
-def results(month):
+def value_winners(ranked):
+    """The top-voted person for each of the eight values.
+
+    A tie returns **everybody tied**, never one of them picked by sort
+    order. Two people on four votes each for Integrity is a real outcome and
+    the screen has to be able to say so -- quietly returning the first would
+    hand somebody an award the data does not give them, and nothing
+    afterwards could tell that it had happened.
+
+    A value nobody was nominated for returns an empty list rather than being
+    left out, so all eight always render and 'nobody yet' is visible.
+    """
+    out = []
+    for v in VALUES:
+        top = max((r['values'].get(v['key'], 0) for r in ranked), default=0)
+        people = ([{'person': r['person'], 'count': top} for r in ranked
+                   if r['values'].get(v['key'], 0) == top] if top > 0 else [])
+        out.append({'value': v, 'top': top, 'tied': len(people) > 1, 'people': people})
+    return out
+
+
+def results(month, with_by=True):
     rows = {}
     totals = {k: 0 for k in VALUE_KEYS}
     nominators = set()
@@ -217,11 +304,20 @@ def results(month):
                         'department': n.nominator_department or n.nominator.department,
                         'values': n.values})
     ranked = sorted(rows.values(), key=lambda r: (-r['count'], -sum(r['values'].values()), r['person']['name']))
+    winners = value_winners(ranked)
+    if not with_by:
+        # The counts are what gets announced; who nominated whom is not part
+        # of it. Dropped here rather than hidden on the page, so a reader of
+        # the network tab learns no more than a reader of the screen.
+        ranked = [{k: val for k, val in r.items() if k != 'by'} for r in ranked]
     return {
         'month': month, 'monthLabel': month_label(month), 'months': _months(), 'values': VALUES,
         'counts': {'nominators': len(nominators), 'nominees': len(rows),
                    'nominations': sum(r['count'] for r in ranked)},
         'valueTotals': totals,
+        'winners': winners,
+        'withBy': with_by,
+        'cycle': _cycle_block(month),
         'rows': ranked,
     }
 
@@ -268,11 +364,18 @@ def _month_param(request):
 
 
 class ResultsView(SessionRequiredAPIView):
+    """The grant reads any month in full; everybody else reads an announced
+    month without the `by` list. See _may_read_results."""
+
     def get(self, request):
-        _user, err = require_app(request, AppKey.NOMINATIONS_RESULTS)
+        user, err = require_user(request)
         if err:
             return err
-        return Response(results(_month_param(request)))
+        month = _month_param(request)
+        allowed, with_by = _may_read_results(user, month)
+        if not allowed:
+            return _err('The results for this month have not been announced yet.', status=403)
+        return Response(results(month, with_by=with_by))
 
 
 class ParticipationView(SessionRequiredAPIView):
@@ -283,6 +386,117 @@ class ParticipationView(SessionRequiredAPIView):
         return Response(participation(_month_param(request)))
 
 
+def _superadmin(request):
+    """Cycle control is superadmin only.
+
+    Deliberately not a new AppKey: opening and closing the company's
+    nomination window and deciding when a result becomes public is an
+    administrator's act, not a tool somebody is granted. The
+    NOMINATIONS_RESULTS grant lets P&C *read* the standings early, which is
+    a different question and already has its own answer.
+    """
+    user, err = require_user(request)
+    if err:
+        return None, err
+    if not user.is_superadmin:
+        return None, _err('Only a super admin can change the nomination cycles.', status=403)
+    return user, None
+
+
+def _cycle_row(c):
+    return {
+        'month': c.month, 'monthLabel': month_label(c.month), 'title': c.title,
+        'opensOn': c.opens_on.isoformat() if c.opens_on else None,
+        'closesOn': c.closes_on.isoformat() if c.closes_on else None,
+        'isOpen': c.is_open(), 'whyShut': c.why_shut(),
+        'announced': c.announced,
+        'announcedAt': c.announced_at.isoformat() if c.announced_at else None,
+        'announcedBy': c.announced_by_name,
+        'nominations': Nomination.objects.filter(month=c.month).count(),
+    }
+
+
+def _a_date(value, field):
+    """A 'YYYY-MM-DD' from the page, or None. Raises ValueError on junk --
+    a date nobody can read must not be stored as 'no bound', which would
+    silently leave the window open."""
+    v = (value or '').strip()
+    if not v:
+        return None
+    try:
+        return date(int(v[:4]), int(v[5:7]), int(v[8:10]))
+    except (TypeError, ValueError, IndexError):
+        raise ValueError(f'{field} is not a date the server can read.')
+
+
+class CyclesView(SessionRequiredAPIView):
+    """List every month's window, and create or change one."""
+
+    def get(self, request):
+        _user, err = _superadmin(request)
+        if err:
+            return err
+        have = {c.month: c for c in Cycle.objects.all()}
+        # Every month that has nominations in it, plus this one, so a month
+        # somebody nominated in before any cycle existed is still listed and
+        # can be given a window and announced.
+        months = set(have) | set(Nomination.objects.values_list('month', flat=True)) | {this_month()}
+        rows = []
+        for m in sorted(months, reverse=True):
+            c = have.get(m) or Cycle(month=m)
+            rows.append(_cycle_row(c))
+        return Response({'cycles': rows, 'thisMonth': this_month()})
+
+    def post(self, request):
+        user, err = _superadmin(request)
+        if err:
+            return err
+        data = request.data or {}
+        month = (data.get('month') or '').strip()
+        if not (len(month) == 7 and month[4] == '-' and month[:4].isdigit() and month[5:].isdigit()):
+            return _err('Pick the month as YYYY-MM.')
+        try:
+            opens = _a_date(data.get('opensOn'), 'The opening date')
+            closes = _a_date(data.get('closesOn'), 'The closing date')
+        except ValueError as e:
+            return _err(str(e))
+        if opens and closes and closes < opens:
+            return _err('The closing date cannot be before the opening date.')
+
+        c, made = Cycle.objects.update_or_create(
+            month=month,
+            defaults={'title': (data.get('title') or '').strip()[:200],
+                      'opens_on': opens, 'closes_on': closes})
+        log_activity(user, 'created' if made else 'updated', obj=c, request=request,
+                     summary=f'Nominations cycle {month}: '
+                             f'{opens or "no start"} to {closes or "no end"}')
+        return Response(_cycle_row(c))
+
+
+class AnnounceView(SessionRequiredAPIView):
+    """Publish a month's results to every employee, or take them back."""
+
+    def post(self, request):
+        user, err = _superadmin(request)
+        if err:
+            return err
+        data = request.data or {}
+        month = (data.get('month') or '').strip()
+        if not (len(month) == 7 and month[4] == '-'):
+            return _err('Pick the month as YYYY-MM.')
+        on = bool(data.get('announce', True))
+        c, _made = Cycle.objects.get_or_create(month=month)
+        if on and not Nomination.objects.filter(month=month).exists():
+            return _err('There are no nominations in that month to announce.')
+        c.announced_at = timezone.now() if on else None
+        c.announced_by_name = (user.name or '') if on else ''
+        c.save(update_fields=['announced_at', 'announced_by_name', 'updated_at'])
+        log_activity(user, 'approved' if on else 'rejected', obj=c, request=request,
+                     summary=f'Nominations {month} results '
+                             f'{"announced to everybody" if on else "taken back from everybody"}')
+        return Response(_cycle_row(c))
+
+
 def workbook(data):
     import openpyxl
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -290,7 +504,7 @@ def workbook(data):
 
     wb = openpyxl.Workbook()
     head_fill = PatternFill('solid', fgColor='FDE68A')
-    names = [f"{v['letter']} - {v['name']}" if v['letter'] != 'Plus' else f"Plus - {v['name']}" for v in VALUES]
+    names = [f"{v['letter']} - {v['name']}" for v in VALUES]
 
     def sheet(ws, title, header, widths):
         ws['A1'] = f"APIS India - Nominations, {data['monthLabel']}"
@@ -305,8 +519,22 @@ def workbook(data):
             ws.column_dimensions[get_column_letter(i)].width = w
         ws.freeze_panes = 'A5'
 
-    ws = wb.active
-    ws.title = 'By nominee'
+    ws0 = wb.active
+    ws0.title = 'Value winners'
+    sheet(ws0, 'The most-nominated person for each value. A tie lists everybody tied — '
+               'it is not broken here.',
+          ['Value', 'Winner', 'Employee code', 'Department', 'Votes for this value'],
+          [26, 26, 15, 24, 20])
+    for w in data.get('winners', []):
+        if not w['people']:
+            ws0.append([w['value']['name'], 'Nobody nominated for this value yet', '', '', 0])
+            continue
+        for person in w['people']:
+            p = person['person']
+            ws0.append([w['value']['name'] + (' (tie)' if w['tied'] else ''),
+                        p['name'], p['employeeCode'], p['department'], person['count']])
+
+    ws = wb.create_sheet('By nominee')
     c = data['counts']
     sheet(ws, f"{c['nominees']} people nominated {c['nominations']} times by {c['nominators']} colleagues, "
               f"most nominated first", ['Rank', 'Name', 'Employee code', 'Department', 'Designation',
@@ -339,7 +567,7 @@ class ResultsDownloadView(SessionRequiredAPIView):
         _user, err = require_app(request, AppKey.NOMINATIONS_RESULTS)
         if err:
             return err
-        data = results(_month_param(request))
+        data = results(_month_param(request), with_by=True)
         resp = HttpResponse(workbook(data),
                             content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         resp['Content-Disposition'] = f'attachment; filename="Nominations_{data["month"]}.xlsx"'

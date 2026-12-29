@@ -1,19 +1,28 @@
 from django.db import models
+from django.utils import timezone
 
 from accounts.models import PortalUser
 
-# The eight values a colleague is nominated for: UPLIFT, plus two. The key is
-# what is stored; letter, name and meaning are what the page prints. Order is
-# the order of the columns on the page and in the Excel.
+# The eight values a colleague is nominated for: the six of UPLIFT, and two
+# more. The key is what is stored; letter, name and meaning are what the page
+# prints. Order is the order of the cards on the page and of the columns in
+# the Excel.
+#
+# **Commitment and Creativity carry `Co` and `Cr`, not a `+` sign.** Both
+# begin with C, which is why they were originally drawn as a plus: they sit
+# outside the UPLIFT acronym and a single letter cannot tell them apart. Two
+# letters can, so all eight now read as marks of the same kind and the page
+# draws them identically. `in_uplift` is what still records the distinction,
+# for the one place it is worth saying out loud - the value's own popup.
 VALUES = [
-    {'key': 'unity',          'letter': 'U',    'name': 'Unity',             'meaning': 'Helps other teams without being asked'},
-    {'key': 'passion',        'letter': 'P',    'name': 'Passion',           'meaning': 'Brings energy and takes pride in the work'},
-    {'key': 'learning',       'letter': 'L',    'name': 'Learning',          'meaning': 'Picks up new skills and teaches others'},
-    {'key': 'integrity',      'letter': 'I',    'name': 'Integrity',         'meaning': 'Does the right thing, even when no one is watching'},
-    {'key': 'customer',       'letter': 'F',    'name': 'Focus on customer', 'meaning': 'Protects quality, delivery and trust'},
-    {'key': 'transformation', 'letter': 'T',    'name': 'Transformation',    'meaning': 'Improves a process or welcomes change'},
-    {'key': 'commitment',     'letter': 'Plus', 'name': 'Commitment',        'meaning': 'Keeps promises and finishes the job'},
-    {'key': 'creativity',     'letter': 'Plus', 'name': 'Creativity',        'meaning': 'Finds a smarter way'},
+    {'key': 'unity',          'letter': 'U',  'name': 'Unity',             'in_uplift': True,  'meaning': 'Helps other teams without being asked'},
+    {'key': 'passion',        'letter': 'P',  'name': 'Passion',           'in_uplift': True,  'meaning': 'Brings energy and takes pride in the work'},
+    {'key': 'learning',       'letter': 'L',  'name': 'Learning',          'in_uplift': True,  'meaning': 'Picks up new skills and teaches others'},
+    {'key': 'integrity',      'letter': 'I',  'name': 'Integrity',         'in_uplift': True,  'meaning': 'Does the right thing, even when no one is watching'},
+    {'key': 'customer',       'letter': 'F',  'name': 'Focus on customer', 'in_uplift': True,  'meaning': 'Protects quality, delivery and trust'},
+    {'key': 'transformation', 'letter': 'T',  'name': 'Transformation',    'in_uplift': True,  'meaning': 'Improves a process or welcomes change'},
+    {'key': 'commitment',     'letter': 'Co', 'name': 'Commitment',        'in_uplift': False, 'meaning': 'Keeps promises and finishes the job'},
+    {'key': 'creativity',     'letter': 'Cr', 'name': 'Creativity',        'in_uplift': False, 'meaning': 'Finds a smarter way'},
 ]
 VALUE_KEYS = [v['key'] for v in VALUES]
 
@@ -84,3 +93,73 @@ def snapshot(nominee, nominator):
         'nominator_code': nominator.employee_code or '',
         'nominator_department': nominator.department or '',
     }
+
+
+class Cycle(models.Model):
+    """One month's nomination window: when it opens, the last day to take
+    part, and whether the results have been announced.
+
+    **A month with no Cycle row is open and has no closing date**, which is
+    how the activity behaved before cycles existed and is therefore what a
+    deploy must not change -- nominations already saved on a server keep
+    working and nobody is locked out by a table that happens to be empty. A
+    superadmin opts into the control by creating a row; absence is not a
+    closed door, and a closed door should never be something nobody chose.
+
+    **Results are private until somebody announces them.** The counts say who
+    was nominated and how often, which is a thing to be published once and
+    deliberately -- not something that leaks out of a half-finished month
+    while people are still deciding. Until `announced_at` is set, only the
+    `NOMINATIONS_RESULTS` grant (and a superadmin) can read them; after it,
+    every signed-in employee can. Announcing is reversible, because the
+    commonest reason to announce is a mistake about which month.
+    """
+    month = models.CharField(max_length=7, unique=True)   # 'YYYY-MM', IST
+    title = models.CharField(max_length=200, blank=True)
+    opens_on = models.DateField(null=True, blank=True)
+    closes_on = models.DateField(null=True, blank=True)
+
+    announced_at = models.DateTimeField(null=True, blank=True)
+    # Snapshotted for the same reason the nominations are: whoever announced
+    # a month should still be readable once they have left.
+    announced_by_name = models.CharField(max_length=200, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-month']
+
+    def __str__(self):
+        return f'{self.month}{" (announced)" if self.announced else ""}'
+
+    @property
+    def announced(self):
+        return self.announced_at is not None
+
+    def is_open(self, day=None):
+        """Can somebody nominate today?
+
+        A blank date is 'no bound on that side', so a row with neither is
+        open all month -- the same as having no row at all, which is the
+        point: setting a title should not accidentally close the window.
+        """
+        day = day or timezone.localdate()
+        if self.opens_on and day < self.opens_on:
+            return False
+        if self.closes_on and day > self.closes_on:
+            return False
+        return True
+
+    def why_shut(self, day=None):
+        """The sentence to show somebody who cannot take part, or ''."""
+        day = day or timezone.localdate()
+        if self.opens_on and day < self.opens_on:
+            return f'Nominations open on {self.opens_on.strftime("%d %b %Y")}.'
+        if self.closes_on and day > self.closes_on:
+            return f'Nominations closed on {self.closes_on.strftime("%d %b %Y")}.'
+        return ''
+
+    @classmethod
+    def for_month(cls, month):
+        return cls.objects.filter(month=month).first()
