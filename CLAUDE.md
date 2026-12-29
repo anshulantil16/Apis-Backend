@@ -1716,6 +1716,64 @@ an identifier, not a date anybody reads. **One round per key, so two rounds
 inside one calendar month is not possible today**; widening `Cycle.month`
 and `Nomination.month` past 7 characters is what that would need.
 
+### TWO steps, two activities, two winners
+
+Asked for on 29-12-2026 and it is the shape of the whole tool now:
+
+| | Step 1 | Step 2 |
+|---|---|---|
+| what is sent | 2-10 colleagues, values, a reason each | one promise for the year |
+| when | first | **only once step 1 is sent** |
+| entering it | everybody | asked yes/no, their choice |
+| endpoint | `PUT me/` | `PUT resolution/` |
+| the winner | `value_winners()` + `group_winners()`, **counted** | `ResolutionAward`, **recorded** |
+
+**The order is enforced on the server, not rendered by the page.**
+`ResolutionView.put` refuses until the round has a nomination from that
+person, so step 2 cannot be reached with a crafted request and there is no
+such thing as a participant who took a resolution and nominated nobody.
+
+**`Resolution` is an ANSWER, not necessarily a promise.** `joined` records
+what they said when asked; a declined row has `joined=False` and blank
+`text`. Storing the no is what stops the page asking forever and what makes
+"answered" a different figure from "took one" -- three states, which the
+participation payload and the Taking part screen both carry.
+
+**A decline can be changed; a promise cannot.** `locked` is
+`Resolution.took_one` (joined **and** text), never the bare existence of a
+row: somebody who said no in the morning may take one after lunch, but a
+submitted promise is sent once exactly like the nominations.
+
+**Step 2's winner cannot be computed and must not be faked.** Nothing in
+this database can rank one colleague's personal promise above another's --
+nobody votes on them. So `ResolutionAward` is a **minute of a meeting**: a
+super admin records who the March town hall chose, optionally why, and the
+row keeps `decided_by_name`. That is the whole reason it is a table and not
+a `kept_it` boolean on `Resolution`; the boolean would have been the tool
+forming a judgement about a colleague, which is the line this keeps. Rules:
+
+- Several winners a round, never the same person twice.
+- **Only somebody who actually took one may be awarded** -- a winner with no
+  promise under their name is the one thing the board exists to show.
+- **Allowed on an announced round**, unlike `clear/` and `reset/`: the town
+  hall is in March, months after the counts went out, so refusing it there
+  would make the award unrecordable.
+- Reversible, and both directions are logged.
+
+**The award is published; the promises are not.** `resolution_step(month,
+with_text=)` follows the same switch as `by`: an employee reading an
+announced round gets `awards` (being named IS the announcement, and the
+winner's own words are the reason) and an empty `people`. The full list
+stays with the grant.
+
+The .xlsx gained two sheets for it -- `Step 2 - resolutions` and
+`Step 2 - the award`, the second naming who recorded it.
+
+Migration `0005_resolution_step` adds `joined`, widens `text` to blank, and
+creates `ResolutionAward`. **Hand-pinned to `accounts/0023_wish`** -- the
+generator reached for the untracked local accounts id-drift migration again,
+exactly as it did for `0001`, `0003` and `0004`.
+
 ### What the launch plan asks for, and what each one cost
 
 The first build predated the plan ("APIS UPLIFT Stars 2026 - Action Plan &
@@ -1738,21 +1796,16 @@ Launch Kit") and four things in it were missing. All four are now in:
   refused before anything is written**, so neither can cost somebody their
   one send.
 
-  **The resolution is required and the reason is not, and the asymmetry is
-  deliberate** (asked for on 29-12-2026). A reason is one of ten boxes and
-  refusing a send over a blank one loses nominations; there is exactly one
-  resolution, it is about the person filling the form, and an optional box at
-  the foot of a long form is one most people scroll past. Nominating is the
-  part people came for, so it is the only lever that gets the promise
-  written. Every row in the table therefore has text in it, and a round with
-  nominations and no resolution can only predate this rule. The test helpers
-  in all four `nominations/tests*.py` files supply one by default for the
-  same reason -- a test about the nomination rules should fail on the rule it
-  is about, not on a field it never meant to leave out.
+  **It was briefly a required field on this form and is not any more** -- it
+  is step 2, above. The required rule lasted one release before the two-step
+  shape replaced it: what is optional now is *entering* step 2, and inside it
+  a yes still needs words. `PUT me/` **ignores** a `resolution` key rather
+  than refusing one, so an older bundle still nominates instead of being
+  told off for a field that used to be mandatory.
 
   There is no "kept it" flag and there must not be: the March town-hall
-  gift is decided by people, and recording a judgement about whether a
-  colleague lived up to a personal promise is not this tool's business.
+  gift is decided by people, and `ResolutionAward` records their decision
+  rather than the tool forming one.
 - **Sales / Head Office / Plant Stars** (`STAR_GROUPS`, `group_winners`),
   beside the eight value winners. Same two rules as `value_winners`: a tie
   returns everybody tied, and an empty group still renders.

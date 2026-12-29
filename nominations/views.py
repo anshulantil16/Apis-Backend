@@ -1,7 +1,10 @@
 """Nominations - every employee nominates colleagues for the company values.
 
-  GET  /api/nominations/me/                 this month's form: values, rules, my picks
-  PUT  /api/nominations/me/                 {nominations: [{id, values: [key, ...], reason}], resolution}
+  GET  /api/nominations/me/                 step 1's form: values, rules, my picks, step 2's state
+  PUT  /api/nominations/me/                 {nominations: [{id, values: [key, ...], reason}]}
+  GET  /api/nominations/resolution/         step 2: may I, have I answered, what did I write
+  PUT  /api/nominations/resolution/         {join: false} | {join: true, text}
+  POST /api/nominations/cycles/award/       name the second step's winner (superadmin)
   GET  /api/nominations/people/?all=1       every colleague, for the picker (never yourself)
   GET  /api/nominations/people/?q=           the same, searched
   GET  /api/nominations/results/?month=     everybody's picks, counted (granted)
@@ -32,10 +35,19 @@ published once, deliberately, by somebody who decided it was time.
 
 The rules are the server's, the page only mirrors them: 2 to 10 colleagues a
 round, each with 1 to 4 of the 8 values, nobody twice, never yourself, and
-only people currently on the directory. A reason per colleague is optional;
-**the one resolution for the year ahead is required to send.** The round's
-key is 'YYYY-MM' but the live round is `current_round()`, not the calendar
-month -- an open cycle wins over the clock.
+only people currently on the directory. A reason per colleague is optional.
+The round's key is 'YYYY-MM' but the live round is `current_round()`, not the
+calendar month -- an open cycle wins over the clock.
+
+**There are TWO steps and they are two activities, not one form.** Step 1 is
+the nominations above. Step 2 asks whether somebody wants to take a
+resolution for the year and, if they say yes, what it is -- offered only once
+their nominations are in, sent once of its own, and won by a different person
+decided a different way. Step 1's winners are **counted** (most nominations
+for a value, most in an office); step 2's winner is **recorded** by a super
+admin after the March town hall, because nothing in this database can rank
+one colleague's personal promise above another's. See `ResolutionView` and
+`ResolutionAwardView`.
 
 **Sending is once per employee per month.** The first PUT saves the set and
 every later one is refused: a nomination is a thing somebody says about a
@@ -68,7 +80,8 @@ from accounts.moderation import log_activity
 
 from .models import (MAX_NOMINEES, MAX_REASON, MAX_RESOLUTION, MAX_VALUES,
                      MIN_NOMINEES, VALUE_KEYS, VALUES,
-                     Cycle, Nomination, Resolution, resolution_snapshot, snapshot)
+                     Cycle, Nomination, Resolution, ResolutionAward,
+                     resolution_snapshot, snapshot)
 
 PEOPLE_LIMIT = 20
 # The whole directory in one answer, for a picker that filters in the
@@ -199,6 +212,36 @@ def _cycle_block(month):
     }
 
 
+def _resolution_block(user, month, nominated):
+    """Where this person stands in the SECOND step.
+
+    The two steps are separate activities with separate winners, so the page
+    needs five facts, not one string:
+
+    - `eligible` -- step 1 is done. **The resolution is only ever offered
+      after the nominations are sent.** That is the order asked for and the
+      server enforces it, so an employee cannot reach step 2 by guessing a
+      URL and a half-finished participant cannot exist.
+    - `answered` -- they have said yes or no, so stop asking.
+    - `joined` -- what they said.
+    - `text` / `locked` -- the promise, and whether it is sent.
+
+    `locked` is `joined and text`, **never the bare existence of a row**: a
+    decline is an answer somebody may change their mind about, a submitted
+    promise is sent once like the nominations.
+    """
+    r = Resolution.objects.filter(month=month, user=user).first()
+    return {
+        'eligible': nominated,
+        'answered': r is not None,
+        'joined': bool(r and r.joined),
+        'text': (r.text if r else '') or '',
+        'locked': bool(r and r.took_one),
+        'max': MAX_RESOLUTION,
+        'answeredAt': r.updated_at.isoformat() if r else None,
+    }
+
+
 def _may_read_results(user, month):
     """(allowed, with_the_by_list).
 
@@ -223,8 +266,11 @@ def _form(user):
         'maxReason': MAX_REASON, 'maxResolution': MAX_RESOLUTION,
         'nominations': [{'person': _person(n.nominee), 'values': n.values, 'reason': n.reason}
                         for n in mine],
-        'resolution': (Resolution.objects.filter(month=month, user=user)
-                       .values_list('text', flat=True).first() or ''),
+        # The second step, as its own block. `locked` below is step ONE's
+        # lock and the two are deliberately different facts: somebody can be
+        # finished with the nominations and not have answered this yet, which
+        # is in fact the normal state the moment they press send.
+        'resolution': _resolution_block(user, month, bool(mine)),
         'savedAt': saved.isoformat() if saved else None,
         # Sent once, and that is the whole of it -- the page renders
         # read-only on this and the PUT below refuses on the same fact.
@@ -304,20 +350,11 @@ class MyNominationsView(SessionRequiredAPIView):
         if len(people) != len(picks):
             return _err('One of those colleagues is not on the directory any more. Pick again.')
 
-        # "Everyone participating also takes one resolution." **Required**, by
-        # request: the resolution is half of what the launch plan asks of a
-        # participant, and an optional box at the bottom of a long form is a
-        # box most people scroll past. Nominating is the part people came for,
-        # so it is the lever that gets the promise written.
-        #
-        # Checked here rather than after the save so neither a missing nor an
-        # over-long resolution can cost somebody their one send: nothing is
-        # written until every rule has passed.
-        resolution = _text((request.data or {}).get('resolution'))
-        if not resolution:
-            return _err('Write your one resolution for the year before you send.')
-        if len(resolution) > MAX_RESOLUTION:
-            return _err(f'Keep the resolution under {MAX_RESOLUTION} characters.')
+        # **No resolution is read here.** It is the second step now, with its
+        # own endpoint, its own send and its own winner -- see ResolutionView.
+        # A `resolution` key in this body is ignored rather than refused, so
+        # an older bundle still nominates successfully instead of being told
+        # off for sending a field that used to be required.
 
         # Still atomic, and the delete stays: nothing should be able to leave
         # half a set behind, and the guard above is the only thing making the
@@ -328,13 +365,89 @@ class MyNominationsView(SessionRequiredAPIView):
                 Nomination(month=month, nominator=user, nominee=people[pid], values=values,
                            reason=reason, **snapshot(people[pid], user))
                 for pid, values, reason in picks])
-            # Required above, so this always writes. update_or_create rather
-            # than create because a round cleared by `cycles/clear/` leaves the
-            # resolution behind on purpose -- the promise is not the nomination.
+        return Response(_form(user))
+
+
+class ResolutionView(SessionRequiredAPIView):
+    """The SECOND step: do you want to take a resolution, and what is it.
+
+    A different activity from the nominations, deliberately: its own send,
+    its own lock, and its own winner, which is `ResolutionAward` and is
+    decided by people rather than counted. Step 1 asks somebody to say
+    something about colleagues; step 2 asks them to promise something about
+    themselves. Running them as one form made the second half look like a
+    field on the first, and the field most people scrolled past.
+
+    GET  -> the same block `me/` carries, so one shape, one reader.
+    PUT  {join: false}              -> recorded, and the page stops asking.
+    PUT  {join: true, text: "..."}  -> the promise, sent once.
+
+    **The nominations must be in first.** That is the order asked for, and
+    checking it here is what makes it true rather than a sequence the page
+    happens to render -- otherwise anybody could reach step 2 with a crafted
+    request and the participation figures would carry people who took a
+    resolution and nominated nobody.
+    """
+
+    def get(self, request):
+        user, err = require_user(request)
+        if err:
+            return err
+        month = current_round()
+        nominated = Nomination.objects.filter(month=month, nominator=user).exists()
+        return Response({'month': month, 'monthLabel': period_label(month),
+                         'cycle': _cycle_block(month),
+                         'resolution': _resolution_block(user, month, nominated)})
+
+    def put(self, request):
+        user, err = require_user(request)
+        if err:
+            return err
+        month = current_round()
+        data = request.data or {}
+
+        existing = Resolution.objects.filter(month=month, user=user).first()
+        # Sent once, like the nominations, and for the same reason -- but
+        # ONLY a real promise locks. A decline is an answer somebody is
+        # allowed to think better of.
+        if existing is not None and existing.took_one:
+            return _err(f'You have already sent your resolution{_for(period_label(month))}. '
+                        f'It cannot be changed.')
+
+        if not Nomination.objects.filter(month=month, nominator=user).exists():
+            return _err('Send your nominations first — the resolution is the second step.')
+
+        cycle = Cycle.for_month(month)
+        if cycle is not None and not cycle.is_open():
+            return _err(cycle.why_shut() or 'This round is closed.')
+
+        join = data.get('join')
+        if not isinstance(join, bool):
+            return _err('Say whether you want to take a resolution this year.')
+
+        if not join:
             Resolution.objects.update_or_create(
                 month=month, user=user,
-                defaults={'text': resolution, **resolution_snapshot(user)})
-        return Response(_form(user))
+                defaults={'joined': False, 'text': '', **resolution_snapshot(user)})
+            log_activity(user, 'updated', object_type='resolution', request=request,
+                         summary=f'Chose not to take a resolution for {period_label(month) or month}')
+            return Response(_resolution_block(user, month, True))
+
+        text = _text(data.get('text'))
+        if not text:
+            # They said yes, so there has to be something written. Refused
+            # before anything is stored, so a blank box costs them nothing
+            # and the question is still open when the page comes back.
+            return _err('Write your resolution for the year ahead.')
+        if len(text) > MAX_RESOLUTION:
+            return _err(f'Keep the resolution under {MAX_RESOLUTION} characters.')
+
+        Resolution.objects.update_or_create(
+            month=month, user=user,
+            defaults={'joined': True, 'text': text, **resolution_snapshot(user)})
+        log_activity(user, 'created', object_type='resolution', request=request,
+                     summary=f'Took a resolution for {period_label(month) or month}')
+        return Response(_resolution_block(user, month, True))
 
 
 class PeopleView(SessionRequiredAPIView):
@@ -454,6 +567,48 @@ def group_winners(ranked):
     return out
 
 
+def resolution_step(month, with_text=True):
+    """The second step's standings: who took part, and who won.
+
+    **The winner is read, never derived.** There is no figure anywhere in
+    this database that could rank one colleague's personal promise above
+    another's -- that judgement happens at the town hall -- so this returns
+    whatever a super admin recorded afterwards and nothing else. Step 1's
+    winners are the opposite: counted from the nominations and stored
+    nowhere.
+
+    `with_text` follows the same switch as `by`: the **award** is published
+    to everybody on an announced round, because somebody who won is being
+    named out loud and their promise is the reason -- while everybody
+    else's promise stays with the grant. A winner's words are an
+    announcement; forty other people's are not.
+    """
+    rows = list(Resolution.objects.filter(month=month).select_related('user').order_by('user_name'))
+    took = [r for r in rows if r.took_one]
+    awards = [{'name': a.user_name or a.user.name,
+               'employeeCode': a.user_code or a.user.employee_code,
+               'department': a.user_department or a.user.department,
+               'text': a.resolution_text, 'note': a.note,
+               'decidedAt': a.decided_at.isoformat() if a.decided_at else None,
+               'decidedBy': a.decided_by_name}
+              for a in (ResolutionAward.objects.filter(month=month)
+                        .select_related('user').order_by('id'))]
+    return {
+        'counts': {'answered': len(rows), 'took': len(took),
+                   'declined': sum(1 for r in rows if not r.joined)},
+        # Everybody's promise, grant-only -- see the docstring.
+        'people': ([{'name': r.user_name or r.user.name,
+                     'employeeCode': r.user_code or r.user.employee_code,
+                     'department': r.user_department or r.user.department,
+                     'text': r.text}
+                    for r in took] if with_text else []),
+        'awards': awards,
+        # So a screen can say "not decided yet" rather than drawing an empty
+        # board that reads like nobody took part.
+        'decided': bool(awards),
+    }
+
+
 def results(month, with_by=True):
     rows = {}
     totals = {k: 0 for k in VALUE_KEYS}
@@ -496,6 +651,9 @@ def results(month, with_by=True):
         ranked = [{k: val for k, val in r.items() if k != 'by'} for r in ranked]
     return {
         'resolutions': rez,
+        # The second step, answered beside the first but never mixed into it:
+        # different activity, different winner, decided a different way.
+        'resolutionStep': resolution_step(month, with_text=with_by),
         'month': month, 'monthLabel': period_label(month), 'months': _months(), 'values': VALUES,
         'counts': {'nominators': len(nominators), 'nominees': len(rows),
                    'nominations': sum(r['count'] for r in ranked)},
@@ -528,8 +686,10 @@ def participation(month):
                              'reason': n.reason})
         row['at'] = max(row['at'], n.updated_at)
 
-    # Everyone's resolution for the round, in one query beside the picks.
-    resolutions = dict(Resolution.objects.filter(month=month).values_list('user_id', 'text'))
+    # Step 2's answers, in one query beside the picks. Three states, not
+    # two: took one, said no, and never asked -- which is why the row
+    # carries `resolutionAnswered` as well as the text.
+    answers = {r.user_id: r for r in Resolution.objects.filter(month=month)}
 
     depts, no_email, people = {}, 0, []
     for u in PortalUser.objects.filter(is_active=True).order_by('name'):
@@ -546,7 +706,9 @@ def participation(month):
                        'submitted': bool(mine),
                        'sentAt': mine['at'].isoformat() if mine else None,
                        'picks': mine['picks'] if mine else [],
-                       'resolution': resolutions.get(u.pk, '')})
+                       'resolution': (answers[u.pk].text if u.pk in answers else ''),
+                       'resolutionAnswered': u.pk in answers,
+                       'resolutionJoined': bool(u.pk in answers and answers[u.pk].joined)})
     for d in depts.values():
         d['share'] = round(d['nominated'] * 100 / d['people']) if d['people'] else 0
     eligible = len(people)
@@ -555,7 +717,15 @@ def participation(month):
         'month': month, 'monthLabel': period_label(month), 'months': _months(),
         'counts': {'eligible': eligible, 'nominated': done,
                    'yetToNominate': eligible - done, 'noEmail': no_email,
+                   # Step 2, counted apart from step 1 on purpose: somebody
+                   # can be finished with the nominations and have answered
+                   # nothing here, which is the normal state right after
+                   # sending. `resolutions` stays the "took one" figure so
+                   # the existing tile keeps meaning what it meant.
                    'resolutions': sum(1 for p in people if p['resolution']),
+                   'resolutionAnswered': sum(1 for p in people if p['resolutionAnswered']),
+                   'resolutionDeclined': sum(1 for p in people
+                                             if p['resolutionAnswered'] and not p['resolutionJoined']),
                    'share': round(done * 100 / eligible) if eligible else 0},
         'departments': sorted(depts.values(), key=lambda d: (-d['share'], d['department'])),
         # Everybody who can take part, submitted or not, each carrying what
@@ -762,6 +932,75 @@ class ClearPersonView(SessionRequiredAPIView):
         return Response({'cleared': n, 'person': _person(person), 'month': month})
 
 
+class ResolutionAwardView(SessionRequiredAPIView):
+    """Record who won the second step, as decided at the town hall.
+
+    **This writes down a decision; it does not make one.** Nothing here
+    ranks anybody -- a super admin names the colleague the town hall chose
+    and may write why, and the row keeps who recorded it. That is the only
+    honest mechanism available, because no figure in this database can rank
+    one personal promise above another, and the alternative shape -- a
+    "kept it" tick on everybody's resolution -- is a judgement the tool
+    would be forming about a colleague rather than a minute of a meeting.
+
+    POST {month, personId, note}          -> award it
+    POST {month, personId, remove: true}  -> take it back
+
+    Several people can be awarded in one round; the same person cannot be
+    awarded twice. **The award may be recorded on an announced round**,
+    unlike `clear/` and `reset/`: the town hall happens in March, months
+    after the counts were published, so refusing it there would make the
+    whole thing unrecordable.
+    """
+
+    def post(self, request):
+        actor, err = _superadmin(request)
+        if err:
+            return err
+        data = request.data or {}
+        month = (data.get('month') or '').strip()
+        if not (len(month) == 7 and month[4] == '-'):
+            return _err('Pick the round as YYYY-MM.')
+        try:
+            pid = int(data.get('personId'))
+        except (TypeError, ValueError):
+            return _err('Pick the colleague who won.')
+
+        person = PortalUser.objects.filter(pk=pid).first()
+        if person is None:
+            return _err('That colleague is not on the directory.')
+
+        if data.get('remove') is True:
+            gone, _ = ResolutionAward.objects.filter(month=month, user=person).delete()
+            if not gone:
+                return _err(f'{person.name} has no resolution award{_in(period_label(month))}.')
+            log_activity(actor, 'deleted', obj=person, request=request,
+                         summary=f'Took back the resolution award for {person.name}, '
+                                 f'{period_label(month) or month}')
+            return Response(resolution_step(month))
+
+        r = Resolution.objects.filter(month=month, user=person).first()
+        if r is None or not r.took_one:
+            # The award is for a promise somebody made. Awarding it to
+            # somebody who never took one would publish a winner with no
+            # resolution under their name, which is the one thing the board
+            # exists to show.
+            return _err(f'{person.name} did not take a resolution{_in(period_label(month))}.')
+
+        ResolutionAward.objects.update_or_create(
+            month=month, user=person,
+            defaults={'note': _text(data.get('note'))[:MAX_RESOLUTION],
+                      # Snapshotted: the award is published and read out, so
+                      # it must still say what they promised whatever happens
+                      # to the row it came from.
+                      'resolution_text': r.text,
+                      'decided_by_name': actor.name or '',
+                      **resolution_snapshot(person)})
+        log_activity(actor, 'created', obj=person, request=request,
+                     summary=f'Resolution award for {period_label(month) or month}: {person.name}')
+        return Response(resolution_step(month))
+
+
 class ResetCycleView(SessionRequiredAPIView):
     """Delete every nomination in a month.
 
@@ -872,15 +1111,32 @@ def workbook(data):
             ws2.append([p['name'], p['employeeCode'], p['department'], b['name'], b['employeeCode'],
                         b['department'], ', '.join(label.get(k, k) for k in b['values']),
                         b.get('reason', '')])
-    rez = data.get('resolutions') or []
-    ws3 = wb.create_sheet('Resolutions')
-    sheet(ws3, f'{len(rez)} colleagues took a resolution. The surprise gift at the March town hall '
-               'is decided from this list, by people — nothing here records whether one was kept.',
+    # --- step 2, on its own sheets, because it is its own activity
+    step = data.get('resolutionStep') or {}
+    sc = step.get('counts') or {}
+    rez = step.get('people') or []
+    ws3 = wb.create_sheet('Step 2 - resolutions')
+    sheet(ws3, f"{sc.get('took', 0)} colleagues took a resolution; "
+               f"{sc.get('declined', 0)} were asked and chose not to. The second step is a separate "
+               'activity from the nominations, with its own winner — named by people at the March '
+               'town hall, not counted from anything here.',
           ['Name', 'Employee code', 'Department', 'Their resolution'], [26, 15, 24, 80])
     for r in rez:
         ws3.append([r['name'], r['employeeCode'], r['department'], r['text']])
     if not rez:
         ws3.cell(row=5, column=1, value='Nobody has taken a resolution yet.')
+
+    awards = step.get('awards') or []
+    ws4 = wb.create_sheet('Step 2 - the award')
+    sheet(ws4, 'Who the town hall chose, and who recorded it. Nothing in this workbook ranked '
+               'these — a resolution is a personal promise and no figure here can rate one.',
+          ['Winner', 'Employee code', 'Department', 'Their resolution', 'Why', 'Recorded by', 'Recorded on'],
+          [26, 15, 24, 60, 50, 22, 20])
+    for a in awards:
+        ws4.append([a['name'], a['employeeCode'], a['department'], a['text'], a['note'],
+                    a['decidedBy'], (a['decidedAt'] or '')[:10]])
+    if not awards:
+        ws4.cell(row=5, column=1, value='The resolution award has not been decided yet.')
 
     if not data['rows']:
         ws.cell(row=5, column=2, value='Nobody has nominated anyone yet.')
