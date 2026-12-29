@@ -2,9 +2,11 @@
 
   GET  /api/nominations/me/                 this month's form: values, rules, my picks
   PUT  /api/nominations/me/                 {nominations: [{id, values: [key, ...]}]}
-  GET  /api/nominations/people/?q=          colleagues to pick from (never yourself)
+  GET  /api/nominations/people/?q=&department=   colleagues to pick from (never yourself)
+  GET  /api/nominations/departments/        the directory's departments, with head counts
   GET  /api/nominations/results/?month=     everybody's picks, counted (granted)
-  GET  /api/nominations/results/download/?month=   the same as .xlsx
+  GET  /api/nominations/participation/?month=   who has nominated and who has not (granted)
+  GET  /api/nominations/results/download/?month=   the results as .xlsx
 
 Open to every signed-in employee, like Wishes - nominating a colleague is not
 a tool somebody is granted. Reading the results is: AppKey
@@ -14,6 +16,14 @@ The rules are the server's, the page only mirrors them: 2 to 6 colleagues a
 month, each with 1 to 4 of the 8 values, nobody twice, never yourself, and
 only people currently on the directory. A month is the IST calendar month;
 the form edits the current one only, and saving replaces that month's set.
+
+**The people come from `accounts.PortalUser`, which IS the HRMS master.** It
+is synced from HRMS with `EmpStatus: Active`, so there is no second roster to
+keep in step here and nobody is typed in by hand - a colleague appears in the
+picker because HRMS says they work here. Two consequences worth knowing:
+somebody HRMS has not added yet cannot be nominated, and the ~50 people HRMS
+holds no email address for can be nominated but cannot sign in to nominate
+anyone themselves (see the participation endpoint, which counts them apart).
 """
 import io
 from datetime import date
@@ -27,9 +37,14 @@ from rest_framework.response import Response
 from accounts.auth import SessionRequiredAPIView, require_app, require_user
 from accounts.models import AppKey, PortalUser
 
-from .models import MAX_NOMINEES, MAX_VALUES, MIN_NOMINEES, VALUE_KEYS, VALUES, Nomination
+from .models import (MAX_NOMINEES, MAX_VALUES, MIN_NOMINEES, VALUE_KEYS, VALUES,
+                     Nomination, snapshot)
 
 PEOPLE_LIMIT = 20
+# Browsing one department is a different question from searching by name: the
+# answer is a known, bounded list somebody reads to the end, so it is not cut
+# to twenty. The largest real department here is Filling & Packaging at ~100.
+BROWSE_LIMIT = 250
 
 
 def this_month():
@@ -48,6 +63,19 @@ def _person(u):
             'department': u.department, 'designation': u.designation, 'location': u.location}
 
 
+def _snapshot_person(n):
+    """The nominee as the nomination recorded them, not as HRMS has them now.
+
+    Falls back to the live row only where a column is blank, which after
+    migration 0002 means a directory row that had no value for it either.
+    """
+    return {'id': n.nominee_id,
+            'name': n.nominee_name or n.nominee.name,
+            'employeeCode': n.nominee_code or n.nominee.employee_code,
+            'department': n.nominee_department or n.nominee.department,
+            'designation': n.nominee_designation or n.nominee.designation}
+
+
 def _err(msg, status=400):
     return Response({'error': msg}, status=status)
 
@@ -63,6 +91,7 @@ def _form(user):
         'nominations': [{'person': _person(n.nominee), 'values': n.values} for n in mine],
         'savedAt': saved.isoformat() if saved else None,
         'canSeeResults': user.can_open(AppKey.NOMINATIONS_RESULTS),
+        'me': _person(user),
     }
 
 
@@ -110,24 +139,56 @@ class MyNominationsView(SessionRequiredAPIView):
         with transaction.atomic():
             Nomination.objects.filter(month=month, nominator=user).delete()
             Nomination.objects.bulk_create([
-                Nomination(month=month, nominator=user, nominee=people[pid], values=values)
+                Nomination(month=month, nominator=user, nominee=people[pid], values=values,
+                           **snapshot(people[pid], user))
                 for pid, values in picks])
         return Response(_form(user))
 
 
 class PeopleView(SessionRequiredAPIView):
+    """Colleagues to nominate: searched by name / code / department, or browsed
+    one department at a time. Always the live HRMS directory, always active
+    people, and never the caller themselves."""
+
     def get(self, request):
         user, err = require_user(request)
         if err:
             return err
+        qs = PortalUser.objects.filter(is_active=True).exclude(pk=user.pk)
+        dept = (request.query_params.get('department') or '').strip()
         q = (request.query_params.get('q') or '').strip()
-        if len(q) < 2:
-            return Response([])
-        qs = (PortalUser.objects.filter(is_active=True).exclude(pk=user.pk)
-              .filter(Q(name__icontains=q) | Q(employee_code__icontains=q)
-                      | Q(department__icontains=q) | Q(designation__icontains=q))
-              .order_by('name')[:PEOPLE_LIMIT])
-        return Response([_person(u) for u in qs])
+        if dept:
+            qs = qs.filter(department__iexact=dept)
+            if q:
+                qs = qs.filter(Q(name__icontains=q) | Q(employee_code__icontains=q)
+                               | Q(designation__icontains=q))
+            limit = BROWSE_LIMIT
+        else:
+            if len(q) < 2:
+                return Response([])
+            qs = qs.filter(Q(name__icontains=q) | Q(employee_code__icontains=q)
+                           | Q(department__icontains=q) | Q(designation__icontains=q))
+            limit = PEOPLE_LIMIT
+        return Response([_person(u) for u in qs.order_by('name')[:limit]])
+
+
+class DepartmentsView(SessionRequiredAPIView):
+    """Every department on the directory with a head count, so the picker can
+    be browsed rather than only searched. Most people cannot spell the name of
+    a colleague two plants away, and a search box with nothing typed in it is
+    the one thing that makes a directory of 664 feel empty."""
+
+    def get(self, request):
+        user, err = require_user(request)
+        if err:
+            return err
+        counts = {}
+        for name in (PortalUser.objects.filter(is_active=True).exclude(pk=user.pk)
+                     .values_list('department', flat=True)):
+            key = (name or '').strip()
+            if key:
+                counts[key] = counts.get(key, 0) + 1
+        return Response([{'name': k, 'count': v} for k, v in sorted(counts.items())])
 
 
 def _months():
@@ -141,18 +202,20 @@ def results(month):
     totals = {k: 0 for k in VALUE_KEYS}
     nominators = set()
     qs = (Nomination.objects.filter(month=month)
-          .select_related('nominee', 'nominator').order_by('nominee__name', 'nominator__name'))
+          .select_related('nominee', 'nominator').order_by('nominee_name', 'nominator_name'))
     for n in qs:
         nominators.add(n.nominator_id)
-        r = rows.setdefault(n.nominee_id, {'person': _person(n.nominee), 'count': 0,
+        r = rows.setdefault(n.nominee_id, {'person': _snapshot_person(n), 'count': 0,
                                            'values': {k: 0 for k in VALUE_KEYS}, 'by': []})
         r['count'] += 1
         for v in n.values:
             if v in r['values']:
                 r['values'][v] += 1
                 totals[v] += 1
-        r['by'].append({'name': n.nominator.name, 'employeeCode': n.nominator.employee_code,
-                        'department': n.nominator.department, 'values': n.values})
+        r['by'].append({'name': n.nominator_name or n.nominator.name,
+                        'employeeCode': n.nominator_code or n.nominator.employee_code,
+                        'department': n.nominator_department or n.nominator.department,
+                        'values': n.values})
     ranked = sorted(rows.values(), key=lambda r: (-r['count'], -sum(r['values'].values()), r['person']['name']))
     return {
         'month': month, 'monthLabel': month_label(month), 'months': _months(), 'values': VALUES,
@@ -160,6 +223,42 @@ def results(month):
                    'nominations': sum(r['count'] for r in ranked)},
         'valueTotals': totals,
         'rows': ranked,
+    }
+
+
+def participation(month):
+    """Who has taken part, and who has not, by department.
+
+    The point of a company-wide activity is how many people joined in, and
+    that is not answerable from the results: somebody who nominated nobody
+    leaves no row at all. The people with **no email address** are counted
+    separately and never listed as not having taken part, because they cannot
+    sign in to the intranet to nominate anybody -- calling them non-starters
+    would be a reminder list naming colleagues nobody can chase.
+    """
+    done = set(Nomination.objects.filter(month=month).values_list('nominator_id', flat=True))
+    depts, no_email, yet_to = {}, 0, []
+    for u in PortalUser.objects.filter(is_active=True).order_by('name'):
+        if not (u.email or '').strip():
+            no_email += 1
+            continue
+        key = (u.department or '').strip() or 'Not stated'
+        d = depts.setdefault(key, {'department': key, 'people': 0, 'nominated': 0})
+        d['people'] += 1
+        if u.pk in done:
+            d['nominated'] += 1
+        else:
+            yet_to.append(_person(u))
+    for d in depts.values():
+        d['share'] = round(d['nominated'] * 100 / d['people']) if d['people'] else 0
+    eligible = sum(d['people'] for d in depts.values())
+    return {
+        'month': month, 'monthLabel': month_label(month), 'months': _months(),
+        'counts': {'eligible': eligible, 'nominated': len(done),
+                   'yetToNominate': len(yet_to), 'noEmail': no_email,
+                   'share': round(len(done) * 100 / eligible) if eligible else 0},
+        'departments': sorted(depts.values(), key=lambda d: (-d['share'], d['department'])),
+        'yetTo': yet_to,
     }
 
 
@@ -174,6 +273,14 @@ class ResultsView(SessionRequiredAPIView):
         if err:
             return err
         return Response(results(_month_param(request)))
+
+
+class ParticipationView(SessionRequiredAPIView):
+    def get(self, request):
+        _user, err = require_app(request, AppKey.NOMINATIONS_RESULTS)
+        if err:
+            return err
+        return Response(participation(_month_param(request)))
 
 
 def workbook(data):
