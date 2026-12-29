@@ -21,8 +21,13 @@ class NominationTests(TestCase):
     def auth(self, u):
         return {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(u)}'}
 
-    def put(self, rows, user=None):
-        return self.client.put(f'{BASE}/me/', {'nominations': rows}, content_type='application/json',
+    def put(self, rows, user=None, **extra):
+        # A resolution is required to send, so every helper supplies one by
+        # default -- a test about the nomination rules should fail on the rule
+        # it is about, not on a field it never meant to leave out. Pass
+        # resolution='' to test the requirement itself.
+        body = {'nominations': rows, 'resolution': 'A promise for the year.', **extra}
+        return self.client.put(f'{BASE}/me/', body, content_type='application/json',
                                **self.auth(user or self.me))
 
     def pick(self, n, values=('unity',)):

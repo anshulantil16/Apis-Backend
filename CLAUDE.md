@@ -1727,14 +1727,28 @@ Launch Kit") and four things in it were missing. All four are now in:
   would cost more nominations than the reasons are worth. Over-long is
   **cut, not refused**, for the same reason: the send is once and must not
   be lost to a long sentence.
-- **`Resolution`**, its own table. One per person per round, optional, with
-  the author snapshotted like the nominations. It is deliberately **not a
+- **`Resolution`**, its own table. One per person per round, **required to
+  send**, with the author snapshotted like the nominations. It is deliberately **not a
   column on `Nomination`**: a nomination is about a colleague and there are
   up to ten, a resolution is about yourself and there is one, so hanging it
   off a nomination row would make "whose resolution is this" depend on
   which colleague was saved first -- and `cycles/clear/` would throw the
-  promise away with the nominations. **An over-long resolution is refused
-  before anything is written**, so it cannot cost somebody their one send.
+  promise away with the nominations. **A missing or over-long resolution is
+  refused before anything is written**, so neither can cost somebody their
+  one send.
+
+  **The resolution is required and the reason is not, and the asymmetry is
+  deliberate** (asked for on 29-12-2026). A reason is one of ten boxes and
+  refusing a send over a blank one loses nominations; there is exactly one
+  resolution, it is about the person filling the form, and an optional box at
+  the foot of a long form is one most people scroll past. Nominating is the
+  part people came for, so it is the only lever that gets the promise
+  written. Every row in the table therefore has text in it, and a round with
+  nominations and no resolution can only predate this rule. The test helpers
+  in all four `nominations/tests*.py` files supply one by default for the
+  same reason -- a test about the nomination rules should fail on the rule it
+  is about, not on a field it never meant to leave out.
+
   There is no "kept it" flag and there must not be: the March town-hall
   gift is decided by people, and recording a judgement about whether a
   colleague lived up to a personal promise is not this tool's business.

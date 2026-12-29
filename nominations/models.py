@@ -200,6 +200,18 @@ class Resolution(models.Model):
     set in a console; recording a judgement about whether a colleague lived
     up to a personal promise is not something this tool should hold.
 
+    **It is required to send, unlike the per-colleague reason.** The two
+    differ because one is a cost and the other is the point: a reason is one
+    of ten boxes and refusing a send over a blank one loses nominations,
+    while the resolution is half of what the plan asks of a participant and
+    an optional box at the foot of a long form is a box most people scroll
+    past. There is exactly one of these, it is about the person filling the
+    form, and nominating is the part they came for -- so that is the one
+    place the promise can be asked for and actually get written.
+
+    So every row in this table has text in it. A round where somebody
+    nominated and left no resolution can only predate this rule.
+
     The author is snapshotted for the same reason the nominations are: this
     is read and read out months later, and a rename or a leaver must not
     rewrite or erase it.
