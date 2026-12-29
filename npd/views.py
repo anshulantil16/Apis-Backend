@@ -10,6 +10,9 @@
     POST  /api/npd/products/<id>/remove/     move a DONE product to the Done tab, or back; {"removed"} (HOD or super admin)
     POST  /api/npd/products/<id>/halt/       hold or drop a product mid-way, or resume it; {"halt", "reason"} (HOD or super admin)
     POST/DELETE /api/npd/products/<id>/access/  view / edit rights for one person; {"userId", "level", "stages"} (HOD or super admin)
+    POST  /api/npd/products/<id>/stages/<n>/files/   attach a file at stage n (multipart "file"; jpg, png, pdf, pptx;
+                                             optional "updateId" = an update at that stage it belongs to)
+    GET/DELETE /api/npd/products/<id>/files/<fid>/    download / remove an attachment
     POST  /api/npd/reset/                    remove every product, update and right; {"confirm": "RESET"} (NPD HOD only)
     GET   /api/npd/employees/?search=     every employee from the punch-in API, for the Rights picker (HOD or super admin)
     GET   /api/npd/people/?search=           people the HOD or a super admin may designate
@@ -43,7 +46,7 @@ from accounts.models import AppKey, PortalUser
 from accounts.moderation import log_activity
 
 from . import employees, notify
-from .models import (BRANDS, CATEGORIES, DECISIONS, LAST_PHASE, PACK_LEVEL_STAGE, PACK_LEVELS, PHASES,
+from .models import (ATTACH_MAGIC, ATTACH_MAX_BYTES, ATTACH_STAGES, NpdAttachment, BRANDS, CATEGORIES, DECISIONS, LAST_PHASE, PACK_LEVEL_STAGE, PACK_LEVELS, PHASES,
                      PROOF_STAGE, PROOF_STATUSES, STAGE_STATUSES, NpdAccess, NpdManager, NpdProduct, NpdUpdate,
                      can_manage, is_hod)
 
@@ -119,6 +122,14 @@ def _product(p, viewer, manage=None):
             'by': u.by_name, 'onDate': u.on_date.isoformat(),
         } for u in updates],
         'proofs': _proofs(updates),
+        'attachStages': ATTACH_STAGES,
+        'attachments': [{
+            'id': a.id, 'phase': a.phase, 'updateId': a.update_id, 'name': a.name, 'size': a.size, 'by': a.by_name,
+            'onDate': timezone.localtime(a.created_at).date().isoformat(),
+            # The uploader, or anyone who runs the tracker, may remove one.
+            'canDelete': not p.halt and not p.removed_at and (manage or (a.by_id == viewer.id
+                                                                         and p.can_update_stage(viewer, a.phase))),
+        } for a in p.attachments.all()],
     }
 
 
@@ -145,7 +156,7 @@ class NpdProductListView(PortalScopedAPIView):
         user, err = require_app(request, AppKey.NPD_TRACKER)
         if err:
             return err
-        rows = NpdProduct.objects.select_related('owner').prefetch_related('updates', 'access__user')
+        rows = NpdProduct.objects.select_related('owner').prefetch_related('updates', 'access__user', 'attachments')
         manage = can_manage(user)
         if not manage:
             # Only what this person was given: assigned to them, or View / Edit rights.
@@ -278,7 +289,7 @@ class NpdUpdateView(PortalScopedAPIView):
         log_activity(user, 'updated', p, summary=f'NPD product: {p.product}',
                      detail={'stage': PHASES[at], 'completed': complete}, request=request)
         notify.product_updated(p, entry, user)
-        p = NpdProduct.objects.select_related('owner').prefetch_related('updates', 'access__user').get(pk=p.pk)
+        p = NpdProduct.objects.select_related('owner').prefetch_related('updates', 'access__user', 'attachments').get(pk=p.pk)
         return Response(_product(p, user))
 
 
@@ -306,7 +317,7 @@ def _updatable(pk, user):
 
 
 def _fresh(p, user):
-    p = NpdProduct.objects.select_related('owner').prefetch_related('updates', 'access__user').get(pk=p.pk)
+    p = NpdProduct.objects.select_related('owner').prefetch_related('updates', 'access__user', 'attachments').get(pk=p.pk)
     return Response(_product(p, user))
 
 
@@ -669,3 +680,95 @@ class NpdManagersView(PortalScopedAPIView):
             gone.delete()
             log_activity(user, 'updated', gone.user, summary=f'NPD HOD removed: {gone.user.name}', request=request)
         return self._list()
+
+
+class NpdAttachmentUploadView(PortalScopedAPIView):
+    """Attach one file at a stage that takes attachments (ATTACH_STAGES).
+    Needs edit rights at that stage. Checked by extension AND opening bytes,
+    because the file is handed back to other people's browsers."""
+
+    def post(self, request, pk, stage):
+        user, err = require_app(request, AppKey.NPD_TRACKER)
+        if err:
+            return err
+        if stage not in ATTACH_STAGES:
+            return _err('This stage does not take attachments.', http.HTTP_404_NOT_FOUND)
+        f = request.FILES.get('file')
+        if not f:
+            return _err('Choose a file to attach.')
+        ext = f.name.rsplit('.', 1)[-1].lower() if '.' in f.name else ''
+        if ext not in ATTACH_MAGIC:
+            return _err('Only .jpg, .png, .pdf and .pptx files can be attached.')
+        if f.size > ATTACH_MAX_BYTES:
+            return _err(f'Keep the file under {ATTACH_MAX_BYTES // (1024 * 1024)} MB.')
+        head = f.read(8)
+        f.seek(0)
+        if not any(head.startswith(m) for m in ATTACH_MAGIC[ext]):
+            return _err(f'That file is not a real .{ext} file.')
+        p = NpdProduct.objects.filter(pk=pk).first()
+        if not p:
+            return _err('Product not found.', http.HTTP_404_NOT_FOUND)
+        if not p.can_update_stage(user, stage):
+            return _err('You do not have edit rights at this stage of the product.', http.HTTP_403_FORBIDDEN)
+        if p.removed_at:
+            return _err('This product has been removed to the Done tab.')
+        if p.halt:
+            return _err(HALTED[p.halt])
+        update = None
+        if request.data.get('updateId'):
+            # Attached with an update: it must be an update at this stage of this product.
+            try:
+                update = NpdUpdate.objects.get(pk=int(request.data['updateId']), product=p, phase=stage)
+            except (TypeError, ValueError, NpdUpdate.DoesNotExist):
+                return _err('That update is not at this stage of the product.')
+        name = f.name.replace('\\', '/').rsplit('/', 1)[-1][:255]
+        a = NpdAttachment.objects.create(product=p, phase=stage, update=update, file=f, name=name, size=f.size,
+                                         by=user, by_name=user.name or user.email or '')
+        log_activity(user, 'created', p, summary=f'NPD product: {p.product}',
+                     detail={'stage': PHASES[stage], 'attachment': a.name}, request=request)
+        return _fresh(p, user)
+
+
+class NpdAttachmentFileView(PortalScopedAPIView):
+    """GET: the file, to anyone who can see the product. DELETE: the uploader
+    (still with edit rights at that stage) or anyone who runs the tracker."""
+
+    def _get(self, request, pk, fid):
+        user, err = require_app(request, AppKey.NPD_TRACKER)
+        if err:
+            return None, None, err
+        a = NpdAttachment.objects.select_related('product').filter(pk=fid, product_id=pk).first()
+        if not a or not a.product.can_see(user):
+            return None, None, _err('Attachment not found.', http.HTTP_404_NOT_FOUND)
+        return user, a, None
+
+    def get(self, request, pk, fid):
+        from django.http import FileResponse
+        import mimetypes
+        user, a, err = self._get(request, pk, fid)
+        if err:
+            return err
+        try:
+            fh = a.file.open('rb')
+        except (FileNotFoundError, OSError):
+            return _err('The file is missing on the server.', http.HTTP_404_NOT_FOUND)
+        kind = mimetypes.guess_type(a.name)[0] or 'application/octet-stream'
+        resp = FileResponse(fh, content_type=kind, as_attachment=True, filename=a.name)
+        resp['X-Content-Type-Options'] = 'nosniff'
+        return resp
+
+    def delete(self, request, pk, fid):
+        user, a, err = self._get(request, pk, fid)
+        if err:
+            return err
+        p = a.product
+        mine = a.by_id == user.id and p.can_update_stage(user, a.phase)
+        if not (can_manage(user) or mine):
+            return _err('Only the person who attached it, or the NPD HOD, can remove it.', http.HTTP_403_FORBIDDEN)
+        if p.removed_at or p.halt:
+            return _err('This product takes no changes now.')
+        name = a.name
+        a.delete()
+        log_activity(user, 'deleted', p, summary=f'NPD product: {p.product}',
+                     detail={'stage': PHASES[a.phase], 'attachment': name}, request=request)
+        return _fresh(p, user)
