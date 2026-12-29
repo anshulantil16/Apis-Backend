@@ -1715,6 +1715,63 @@ an identifier, not a date anybody reads. **One round per key, so two rounds
 inside one calendar month is not possible today**; widening `Cycle.month`
 and `Nomination.month` past 7 characters is what that would need.
 
+### What the launch plan asks for, and what each one cost
+
+The first build predated the plan ("APIS UPLIFT Stars 2026 - Action Plan &
+Launch Kit") and four things in it were missing. All four are now in:
+
+- **Up to ten colleagues**, not six. `MAX_NOMINEES`; six was a guess made
+  before the plan existed. One line, and nothing else hard-codes a six.
+- **`Nomination.reason`** -- "add one line on what they did". **Optional**,
+  because a nomination without one is still a nomination and refusing it
+  would cost more nominations than the reasons are worth. Over-long is
+  **cut, not refused**, for the same reason: the send is once and must not
+  be lost to a long sentence.
+- **`Resolution`**, its own table. One per person per round, optional, with
+  the author snapshotted like the nominations. It is deliberately **not a
+  column on `Nomination`**: a nomination is about a colleague and there are
+  up to ten, a resolution is about yourself and there is one, so hanging it
+  off a nomination row would make "whose resolution is this" depend on
+  which colleague was saved first -- and `cycles/clear/` would throw the
+  promise away with the nominations. **An over-long resolution is refused
+  before anything is written**, so it cannot cost somebody their one send.
+  There is no "kept it" flag and there must not be: the March town-hall
+  gift is decided by people, and recording a judgement about whether a
+  colleague lived up to a personal promise is not this tool's business.
+- **Sales / Head Office / Plant Stars** (`STAR_GROUPS`, `group_winners`),
+  beside the eight value winners. Same two rules as `value_winners`: a tie
+  returns everybody tied, and an empty group still renders.
+
+**The group comes from the employee code, never the location column.** The
+attendance tool had to make this call and the measurements are the reason:
+of 83 HO-coded people only 40 carry location `DELHI-HO`, 29 are blank, and
+location `DELHI` is mostly field sales. `NA` is head office too. **Plant is
+the remainder, not a prefix list** -- the signed roster carries RK and C
+codes and four hundred people the portal has never seen, so a list would
+quietly drop whoever HR codes differently next, and everybody must land in
+exactly one Star.
+
+### What an announced round publishes, and what it does not
+
+`with_by` is the one switch and three things ride on it, for one reason:
+the counts and the winners are the announcement; everything in somebody's
+own words is not.
+
+| | the grant | an employee, announced round |
+|---|---|---|
+| counts, value winners, the three Stars | yes | yes |
+| `by` (who nominated whom) | yes | **no** |
+| `reason` (what they did) | yes | **no** |
+| `resolutions` | yes | **no** |
+
+All three are dropped **on the server**, so a reader of the network tab
+learns no more than a reader of the screen. A reason names a colleague and
+says what they did in the nominator's own words; a resolution is a personal
+promise. Neither was ever part of what gets announced.
+
+The .xlsx (grant-only) has five sheets now: Value winners, Sales/HO/Plant
+Stars, By nominee, Every nomination (with the reasons), Resolutions.
+
 ### The endpoints
 
 `/api/nominations/me/` (GET the form, PUT the round's set),

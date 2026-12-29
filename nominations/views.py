@@ -63,8 +63,9 @@ from accounts.models import AppKey, PortalUser
 
 from accounts.moderation import log_activity
 
-from .models import (MAX_NOMINEES, MAX_VALUES, MIN_NOMINEES, VALUE_KEYS, VALUES,
-                     Cycle, Nomination, snapshot)
+from .models import (MAX_NOMINEES, MAX_REASON, MAX_RESOLUTION, MAX_VALUES,
+                     MIN_NOMINEES, VALUE_KEYS, VALUES,
+                     Cycle, Nomination, Resolution, resolution_snapshot, snapshot)
 
 PEOPLE_LIMIT = 20
 # The whole directory in one answer, for a picker that filters in the
@@ -202,7 +203,11 @@ def _form(user):
     return {
         'month': month, 'monthLabel': period_label(month),
         'values': VALUES, 'min': MIN_NOMINEES, 'max': MAX_NOMINEES, 'maxValues': MAX_VALUES,
-        'nominations': [{'person': _person(n.nominee), 'values': n.values} for n in mine],
+        'maxReason': MAX_REASON, 'maxResolution': MAX_RESOLUTION,
+        'nominations': [{'person': _person(n.nominee), 'values': n.values, 'reason': n.reason}
+                        for n in mine],
+        'resolution': (Resolution.objects.filter(month=month, user=user)
+                       .values_list('text', flat=True).first() or ''),
         'savedAt': saved.isoformat() if saved else None,
         # Sent once, and that is the whole of it -- the page renders
         # read-only on this and the PUT below refuses on the same fact.
@@ -258,7 +263,7 @@ class MyNominationsView(SessionRequiredAPIView):
                 return _err('Pick each colleague from the list.')
             if pid == user.pk:
                 return _err('You cannot nominate yourself.')
-            if pid in [p for p, _ in picks]:
+            if pid in [p for p, _, _ in picks]:
                 return _err('Each colleague can be nominated only once.')
             values = row.get('values')
             if not isinstance(values, list) or not values:
@@ -267,11 +272,20 @@ class MyNominationsView(SessionRequiredAPIView):
                 return _err('Pick the values from the list.')
             if len(values) > MAX_VALUES:
                 return _err(f'Tick at most {MAX_VALUES} values for each colleague.')
-            picks.append((pid, [k for k in VALUE_KEYS if k in values]))   # keep the page's order
+            reason = str(row.get('reason') or '').strip()[:MAX_REASON]
+            # keep the page's order for the values
+            picks.append((pid, [k for k in VALUE_KEYS if k in values], reason))
 
-        people = {u.pk: u for u in PortalUser.objects.filter(pk__in=[p for p, _ in picks], is_active=True)}
+        people = {u.pk: u for u in PortalUser.objects.filter(pk__in=[p for p, _, _ in picks], is_active=True)}
         if len(people) != len(picks):
             return _err('One of those colleagues is not on the directory any more. Pick again.')
+
+        # "Everyone participating also takes one resolution." Optional, and
+        # checked here rather than after the save so a resolution too long
+        # to store cannot cost somebody their one send.
+        resolution = str((request.data or {}).get('resolution') or '').strip()
+        if len(resolution) > MAX_RESOLUTION:
+            return _err(f'Keep the resolution under {MAX_RESOLUTION} characters.')
 
         # Still atomic, and the delete stays: nothing should be able to leave
         # half a set behind, and the guard above is the only thing making the
@@ -280,8 +294,12 @@ class MyNominationsView(SessionRequiredAPIView):
             Nomination.objects.filter(month=month, nominator=user).delete()
             Nomination.objects.bulk_create([
                 Nomination(month=month, nominator=user, nominee=people[pid], values=values,
-                           **snapshot(people[pid], user))
-                for pid, values in picks])
+                           reason=reason, **snapshot(people[pid], user))
+                for pid, values, reason in picks])
+            if resolution:
+                Resolution.objects.update_or_create(
+                    month=month, user=user,
+                    defaults={'text': resolution, **resolution_snapshot(user)})
         return Response(_form(user))
 
 
@@ -350,6 +368,58 @@ def value_winners(ranked):
     return out
 
 
+# The three Stars the launch plan announces beside the value winners:
+# "Winners: Sales, Head Office and Plant Stars". Which one somebody is in
+# comes from their EMPLOYEE CODE, not their location column -- the same
+# decision the attendance tool had to make, and for the same measured
+# reason: of 83 HO-coded people only 40 carry location DELHI-HO, 29 are
+# blank, and location DELHI is mostly field sales. The code is the only
+# thing right for all of them. `NA` is head office too (see
+# ATTENDANCE_HO_CODE_PREFIX, which is the list `HO,NA`).
+#
+# Plant is deliberately the REMAINDER rather than a prefix list: the signed
+# roster carries RK and C codes and four hundred people the portal has
+# never seen, so a list would quietly drop whoever HR codes differently
+# next. Everybody lands in exactly one Star.
+STAR_GROUPS = [
+    {'key': 'sales', 'name': 'Sales Star', 'prefixes': ('SL',)},
+    {'key': 'ho', 'name': 'Head Office Star', 'prefixes': ('HO', 'NA')},
+    {'key': 'plant', 'name': 'Plant Star', 'prefixes': ()},      # everything else
+]
+
+
+def star_group(code):
+    """Which Star a person competes for, from their employee code."""
+    c = (code or '').strip().upper()
+    for g in STAR_GROUPS:
+        if g['prefixes'] and c.startswith(g['prefixes']):
+            return g['key']
+    return 'plant'
+
+
+def group_winners(ranked):
+    """The most-nominated person in each of Sales, Head Office and Plant.
+
+    Same two rules as `value_winners`: a tie returns **everybody tied**, and
+    a group nobody was nominated in returns an empty list rather than being
+    left out, so all three always render.
+
+    This counts total nominations, not any one value -- it is the "who did
+    this office thank most" question, which is a different one from "who
+    best lives Integrity", and both get announced.
+    """
+    out = []
+    for g in STAR_GROUPS:
+        mine = [r for r in ranked if star_group(r['person'].get('employeeCode')) == g['key']]
+        top = max((r['count'] for r in mine), default=0)
+        people = ([{'person': r['person'], 'count': r['count']} for r in mine
+                   if r['count'] == top] if top > 0 else [])
+        out.append({'group': {'key': g['key'], 'name': g['name']},
+                    'top': top, 'tied': len(people) > 1, 'people': people,
+                    'nominated': len(mine)})
+    return out
+
+
 def results(month, with_by=True):
     rows = {}
     totals = {k: 0 for k in VALUE_KEYS}
@@ -368,20 +438,36 @@ def results(month, with_by=True):
         r['by'].append({'name': n.nominator_name or n.nominator.name,
                         'employeeCode': n.nominator_code or n.nominator.employee_code,
                         'department': n.nominator_department or n.nominator.department,
-                        'values': n.values})
+                        'values': n.values, 'reason': n.reason})
     ranked = sorted(rows.values(), key=lambda r: (-r['count'], -sum(r['values'].values()), r['person']['name']))
     winners = value_winners(ranked)
+    stars = group_winners(ranked)
+    # Resolutions are personal promises, not part of the announcement, so
+    # they ride with `by` -- the grant sees them, an employee reading an
+    # announced round does not. Same reason and the same switch.
+    rez = []
+    if with_by:
+        rez = [{'name': r.user_name or r.user.name,
+                'employeeCode': r.user_code or r.user.employee_code,
+                'department': r.user_department or r.user.department,
+                'text': r.text}
+               for r in (Resolution.objects.filter(month=month)
+                         .select_related('user').order_by('user_name'))]
     if not with_by:
         # The counts are what gets announced; who nominated whom is not part
         # of it. Dropped here rather than hidden on the page, so a reader of
         # the network tab learns no more than a reader of the screen.
+        # `reason` goes with it: it names a colleague and says what they did,
+        # which is the nominator's words about them, not a published count.
         ranked = [{k: val for k, val in r.items() if k != 'by'} for r in ranked]
     return {
+        'resolutions': rez,
         'month': month, 'monthLabel': period_label(month), 'months': _months(), 'values': VALUES,
         'counts': {'nominators': len(nominators), 'nominees': len(rows),
                    'nominations': sum(r['count'] for r in ranked)},
         'valueTotals': totals,
         'winners': winners,
+        'stars': stars,
         'withBy': with_by,
         'cycle': _cycle_block(month),
         'rows': ranked,
@@ -404,8 +490,12 @@ def participation(month):
     for n in (Nomination.objects.filter(month=month)
               .select_related('nominee').order_by('nominee_name')):
         row = sent.setdefault(n.nominator_id, {'at': n.updated_at, 'picks': []})
-        row['picks'].append({'person': _snapshot_person(n), 'values': n.values})
+        row['picks'].append({'person': _snapshot_person(n), 'values': n.values,
+                             'reason': n.reason})
         row['at'] = max(row['at'], n.updated_at)
+
+    # Everyone's resolution for the round, in one query beside the picks.
+    resolutions = dict(Resolution.objects.filter(month=month).values_list('user_id', 'text'))
 
     depts, no_email, people = {}, 0, []
     for u in PortalUser.objects.filter(is_active=True).order_by('name'):
@@ -421,7 +511,8 @@ def participation(month):
         people.append({**_person(u), 'department': key,
                        'submitted': bool(mine),
                        'sentAt': mine['at'].isoformat() if mine else None,
-                       'picks': mine['picks'] if mine else []})
+                       'picks': mine['picks'] if mine else [],
+                       'resolution': resolutions.get(u.pk, '')})
     for d in depts.values():
         d['share'] = round(d['nominated'] * 100 / d['people']) if d['people'] else 0
     eligible = len(people)
@@ -430,6 +521,7 @@ def participation(month):
         'month': month, 'monthLabel': period_label(month), 'months': _months(),
         'counts': {'eligible': eligible, 'nominated': done,
                    'yetToNominate': eligible - done, 'noEmail': no_email,
+                   'resolutions': sum(1 for p in people if p['resolution']),
                    'share': round(done * 100 / eligible) if eligible else 0},
         'departments': sorted(depts.values(), key=lambda d: (-d['share'], d['department'])),
         # Everybody who can take part, submitted or not, each carrying what
@@ -682,7 +774,8 @@ def workbook(data):
     names = [f"{v['letter']} - {v['name']}" for v in VALUES]
 
     def sheet(ws, title, header, widths):
-        ws['A1'] = f"APIS India - Nominations, {data['monthLabel']}"
+        ws['A1'] = ('APIS UPLIFT Stars'
+                    + (f" - {data['monthLabel']}" if data.get('monthLabel') else ''))
         ws['A1'].font = Font(bold=True, size=14, color='92400E')
         ws['A2'] = title
         ws['A2'].font = Font(italic=True, color='64748B')
@@ -709,6 +802,20 @@ def workbook(data):
             ws0.append([w['value']['name'] + (' (tie)' if w['tied'] else ''),
                         p['name'], p['employeeCode'], p['department'], person['count']])
 
+    wsS = wb.create_sheet('Sales, HO and Plant Stars')
+    sheet(wsS, 'The most-nominated person in each, by employee code (SL / HO+NA / the rest). '
+               'A tie lists everybody tied.',
+          ['Star', 'Winner', 'Employee code', 'Department', 'Nominations', 'People nominated in this group'],
+          [22, 26, 15, 24, 14, 28])
+    for g in data.get('stars', []):
+        if not g['people']:
+            wsS.append([g['group']['name'], 'Nobody nominated yet', '', '', 0, g['nominated']])
+            continue
+        for person in g['people']:
+            p = person['person']
+            wsS.append([g['group']['name'] + (' (tie)' if g['tied'] else ''),
+                        p['name'], p['employeeCode'], p['department'], person['count'], g['nominated']])
+
     ws = wb.create_sheet('By nominee')
     c = data['counts']
     sheet(ws, f"{c['nominees']} people nominated {c['nominations']} times by {c['nominators']} colleagues, "
@@ -721,17 +828,28 @@ def workbook(data):
                   + [r['values'][k] for k in VALUE_KEYS])
 
     ws2 = wb.create_sheet('Every nomination')
-    sheet(ws2, 'One row per nomination: who nominated whom, for which values',
+    sheet(ws2, 'One row per nomination: who nominated whom, for which values, and why',
           ['Nominee', 'Nominee code', 'Nominee department', 'Nominated by', 'Nominator code',
-           'Nominator department', 'Values'], [26, 15, 24, 26, 15, 24, 60])
+           'Nominator department', 'Values', 'What they did'], [26, 15, 24, 26, 15, 24, 44, 70])
     label = {v['key']: v['name'] for v in VALUES}
     for r in data['rows']:
         p = r['person']
         for b in r['by']:
             ws2.append([p['name'], p['employeeCode'], p['department'], b['name'], b['employeeCode'],
-                        b['department'], ', '.join(label.get(k, k) for k in b['values'])])
+                        b['department'], ', '.join(label.get(k, k) for k in b['values']),
+                        b.get('reason', '')])
+    rez = data.get('resolutions') or []
+    ws3 = wb.create_sheet('Resolutions')
+    sheet(ws3, f'{len(rez)} colleagues took a resolution. The surprise gift at the March town hall '
+               'is decided from this list, by people — nothing here records whether one was kept.',
+          ['Name', 'Employee code', 'Department', 'Their resolution'], [26, 15, 24, 80])
+    for r in rez:
+        ws3.append([r['name'], r['employeeCode'], r['department'], r['text']])
+    if not rez:
+        ws3.cell(row=5, column=1, value='Nobody has taken a resolution yet.')
+
     if not data['rows']:
-        ws.cell(row=5, column=2, value='Nobody has nominated anyone this month yet.')
+        ws.cell(row=5, column=2, value='Nobody has nominated anyone yet.')
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
