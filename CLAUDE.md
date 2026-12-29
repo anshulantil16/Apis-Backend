@@ -1779,8 +1779,11 @@ exactly as it did for `0001`, `0003` and `0004`.
 The first build predated the plan ("APIS UPLIFT Stars 2026 - Action Plan &
 Launch Kit") and four things in it were missing. All four are now in:
 
-- **Up to ten colleagues**, not six. `MAX_NOMINEES`; six was a guess made
-  before the plan existed. One line, and nothing else hard-codes a six.
+- **`MAX_NOMINEES`, currently eight.** It has been six (a guess predating
+  the plan), then ten (the plan's own wording), and was set to **eight** by
+  request on 29-12-2026. Every screen mirrors it off the form payload and no
+  test writes the number, so each of those changes was one line -- keep it
+  that way.
 - **`Nomination.reason`** -- "add one line on what they did". **Optional**,
   because a nomination without one is still a nomination and refusing it
   would cost more nominations than the reasons are worth. Over-long is
@@ -1789,7 +1792,7 @@ Launch Kit") and four things in it were missing. All four are now in:
 - **`Resolution`**, its own table. One per person per round, **required to
   send**, with the author snapshotted like the nominations. It is deliberately **not a
   column on `Nomination`**: a nomination is about a colleague and there are
-  up to ten, a resolution is about yourself and there is one, so hanging it
+  several, a resolution is about yourself and there is one, so hanging it
   off a nomination row would make "whose resolution is this" depend on
   which colleague was saved first -- and `cycles/clear/` would throw the
   promise away with the nominations. **A missing or over-long resolution is
@@ -2051,14 +2054,28 @@ two letters.
 Sending is once a month and there is no unlock inside the form, so both of
 these are superadmin-only and both are written to `ActivityLog` with counts.
 
-- **`cycles/clear/`** deletes one person's rows for a month so they can send
-  again. This is the answer to a mis-click, which across ~690 people happens;
-  without it the only remedy was a Django-admin delete.
-- **`cycles/reset/`** deletes every nomination in a month. **The typed word
-  `RESET` is the guard**, the same shape as the NPD tracker's reset: it is
-  not recoverable and a button somebody can reach by mis-aiming is not enough
-  in front of it. The `Cycle` row survives — its dates and its title are not
-  the thing being thrown away.
+**Both clear BOTH steps**, and that was a bug for one release -- reported
+from use on 29-12-2026 as "the resolution is not getting reset".
+
+- **`cycles/clear/`** deletes one person's nominations, their resolution and
+  any award, so they can take part again. This is the answer to a mis-click,
+  which across ~690 people happens. It cleared the nominations alone at
+  first, which was right while the resolution was a field on the same form
+  and wrong the moment it became a step with its own send-once lock: the
+  person came back to a step 2 they could neither change nor re-answer, and
+  could not even see it, since step 2 is not offered without nominations in
+  the round. "They can send again" has to mean both sends.
+- **`cycles/reset/`** deletes everything in a round -- nominations,
+  resolutions and awards, in one transaction, awards first since they are
+  about the resolutions. **The typed word `RESET` is the guard**, the same
+  shape as the NPD tracker's reset. The `Cycle` row survives — its dates and
+  its title are not the thing being thrown away.
+
+  Two halves to that bug, and the second is the nastier one: **the refusal
+  counted nominations alone**, so once those were gone the round answered
+  "there is nothing to delete" over two full tables and could never be
+  finished off. `_cycle_row` now carries `resolutions` and `awards` so the
+  Setup button can enable on exactly what the server will accept.
 
 **Neither may run while the month is announced** (`_not_while_announced`).
 Deleting rows out from under a published result leaves an announcement

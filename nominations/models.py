@@ -27,11 +27,13 @@ VALUES = [
 VALUE_KEYS = [v['key'] for v in VALUES]
 
 MIN_NOMINEES = 2
-# Ten, as the launch plan says ("Nominate up to 10 colleagues who live our
-# UPLIFT values"). It was six, which was a guess made before the plan
-# existed. The server is the authority on this and the page mirrors it, so
-# raising it is this line -- nothing else hard-codes a six.
-MAX_NOMINEES = 10
+# Eight, set on 29-12-2026 by request. It has been six (a guess made before
+# the launch plan existed) and then ten (the plan's own "Nominate up to 10
+# colleagues"); eight is the number actually wanted. **The server is the
+# authority and every screen mirrors it off the form payload**, so this one
+# line is the whole change -- nothing hard-codes a number, which is why the
+# last two changes were also a single line each. Keep it that way.
+MAX_NOMINEES = 8
 MAX_VALUES = 4          # ticked per person nominated (at least one)
 # "Add one line on what they did." A reason is optional -- a nomination
 # without one is still a nomination and refusing it would cost more
@@ -188,7 +190,7 @@ class Resolution(models.Model):
 
     **It is a separate table from Nomination, not a column on it**, because
     it is a different fact about a different person. A nomination is about a
-    colleague and there are up to ten of them; a resolution is about
+    colleague and there are several of them; a resolution is about
     yourself and there is exactly one. Hanging it off one of the ten
     nomination rows would make "whose resolution is this" depend on which
     colleague happened to be saved first, and clearing one person's

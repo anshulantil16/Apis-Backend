@@ -4,7 +4,7 @@ from django.test import TestCase
 
 from accounts.models import AppKey, PortalSession, PortalUser
 
-from .models import Nomination
+from .models import MAX_NOMINEES, Nomination
 
 BASE = '/api/nominations'
 
@@ -37,22 +37,28 @@ class NominationTests(TestCase):
         self.assertEqual(self.client.get(f'{BASE}/me/').status_code, 401)
         body = self.client.get(f'{BASE}/me/', **self.auth(self.me)).json()
         self.assertEqual(len(body['values']), 8)
-        self.assertEqual((body['min'], body['max'], body['maxValues']), (2, 10, 4))
+        self.assertEqual((body['min'], body['max'], body['maxValues']), (2, 8, 4))
         self.assertFalse(body['canSeeResults'])
 
-    def test_two_to_ten_colleagues(self):
+    def test_two_to_eight_colleagues(self):
         """A refused send does not use up the one go, so the too-few and
         too-many attempts can be followed by a real one."""
         self.assertEqual(self.put(self.pick(1)).status_code, 400)
-        self.assertEqual(self.put(self.pick(11)).status_code, 400)
+        self.assertEqual(self.put(self.pick(9)).status_code, 400)
         self.assertEqual(self.put(self.pick(2)).status_code, 200)
         self.assertEqual(Nomination.objects.filter(nominator=self.me).count(), 2)
 
-    def test_ten_is_allowed(self):
-        """The launch plan says up to ten; six was a guess that predated it."""
+    def test_the_whole_allowance_is_allowed(self):
+        """Reads MAX_NOMINEES rather than a literal: the number has moved
+        twice (six, ten, now eight) and a test that hard-codes it is a second
+        place to edit and a second place to forget."""
         other = PortalUser.objects.create(employee_code='E90', email='other@example.com', name='Other')
-        self.assertEqual(self.put(self.pick(10), user=other).status_code, 200)
-        self.assertEqual(Nomination.objects.filter(nominator=other).count(), 10)
+        self.assertEqual(self.put(self.pick(MAX_NOMINEES), user=other).status_code, 200)
+        self.assertEqual(Nomination.objects.filter(nominator=other).count(), MAX_NOMINEES)
+
+    def test_one_over_the_allowance_is_refused(self):
+        self.assertEqual(self.put(self.pick(MAX_NOMINEES + 1)).status_code, 400)
+        self.assertFalse(Nomination.objects.filter(nominator=self.me).exists())
 
     def test_it_can_only_be_sent_once(self):
         """It used to replace the month's set. A nomination is something you
