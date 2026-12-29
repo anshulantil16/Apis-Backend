@@ -63,8 +63,9 @@ from accounts.models import AppKey, PortalUser
 
 from accounts.moderation import log_activity
 
-from .models import (MAX_NOMINEES, MAX_VALUES, MIN_NOMINEES, VALUE_KEYS, VALUES,
-                     Cycle, Nomination, snapshot)
+from .models import (MAX_NOMINEES, MAX_REASON, MAX_RESOLUTION, MAX_VALUES,
+                     MIN_NOMINEES, VALUE_KEYS, VALUES,
+                     Cycle, Nomination, Resolution, resolution_snapshot, snapshot)
 
 PEOPLE_LIMIT = 20
 # The whole directory in one answer, for a picker that filters in the
@@ -77,11 +78,63 @@ def this_month():
     return timezone.localdate().strftime('%Y-%m')
 
 
-def month_label(month):
-    try:
-        return date(int(month[:4]), int(month[5:7]), 1).strftime('%B %Y')
-    except (TypeError, ValueError):
-        return month
+def current_round():
+    """The round the form writes to, and the one the page opens on.
+
+    **An open cycle wins over the calendar.** A round is a company-wide
+    exercise somebody opens and closes -- running one in December and the
+    next in January is normal, and so is a December round that closes on
+    5 January. Keying the live round to `this_month()` meant the form
+    silently moved to a new, empty round at midnight on the 31st while the
+    one people were taking part in was still open.
+
+    A cycle only takes over if it says when it runs, is inside that window,
+    and has not been announced. Three deliberate narrowings:
+
+    - **Dates required.** A row with a title and no dates is "open" by the
+      no-row rule, so without this every named round ever created would be
+      a candidate forever.
+    - **Not announced.** A published round is finished; the next send
+      belongs to the next round.
+    - **Newest key wins** where two still overlap, so the answer is never
+      arbitrary.
+
+    With no dated cycle this returns `this_month()`, which is exactly what
+    the tool did before cycles existed -- so an install that has not set a
+    window sees no change at all.
+    """
+    today = timezone.localdate()
+    for c in Cycle.objects.filter(announced_at__isnull=True).order_by('-month'):
+        if (c.opens_on or c.closes_on) and c.is_open(today):
+            return c.month
+    return this_month()
+
+
+def period_label(month):
+    """What to call this round of nominations, or '' if nobody has named it.
+
+    **Never the calendar month.** The activity is a company-wide exercise a
+    super admin opens and closes, not something that happens every December,
+    and printing "December 2026" across the page told every employee the
+    opposite. A `Cycle.title` is the only name there is; where none is set
+    the screens leave the period out of the sentence entirely rather than
+    inventing one from the key.
+
+    The 'YYYY-MM' key is still the identifier underneath -- it is what rows
+    are stored against and what the admin picker tells rows apart by. It is
+    simply not a label to show an employee.
+    """
+    c = Cycle.for_month(month)
+    return (c.title or '').strip() if c else ''
+
+
+def _for(label):
+    """' for <name>' or '' -- so one sentence reads correctly either way."""
+    return f' for {label}' if label else ''
+
+
+def _in(label):
+    return f' in {label}' if label else ''
 
 
 def _person(u):
@@ -143,14 +196,18 @@ def _may_read_results(user, month):
 
 
 def _form(user):
-    month = this_month()
+    month = current_round()
     mine = (Nomination.objects.filter(month=month, nominator=user)
             .select_related('nominee').order_by('id'))
     saved = max((n.updated_at for n in mine), default=None)
     return {
-        'month': month, 'monthLabel': month_label(month),
+        'month': month, 'monthLabel': period_label(month),
         'values': VALUES, 'min': MIN_NOMINEES, 'max': MAX_NOMINEES, 'maxValues': MAX_VALUES,
-        'nominations': [{'person': _person(n.nominee), 'values': n.values} for n in mine],
+        'maxReason': MAX_REASON, 'maxResolution': MAX_RESOLUTION,
+        'nominations': [{'person': _person(n.nominee), 'values': n.values, 'reason': n.reason}
+                        for n in mine],
+        'resolution': (Resolution.objects.filter(month=month, user=user)
+                       .values_list('text', flat=True).first() or ''),
         'savedAt': saved.isoformat() if saved else None,
         # Sent once, and that is the whole of it -- the page renders
         # read-only on this and the PUT below refuses on the same fact.
@@ -177,13 +234,13 @@ class MyNominationsView(SessionRequiredAPIView):
         user, err = require_user(request)
         if err:
             return err
-        month = this_month()
+        month = current_round()
 
         # Already sent beats every other refusal: it is the one about THEM,
         # and telling somebody the month has closed when the real answer is
         # that they took part three weeks ago helps nobody.
         if Nomination.objects.filter(month=month, nominator=user).exists():
-            return _err(f'You have already sent your nominations for {month_label(month)}. '
+            return _err(f'You have already sent your nominations{_for(period_label(month))}. '
                         f'They cannot be changed.')
 
         cycle = Cycle.for_month(month)
@@ -206,7 +263,7 @@ class MyNominationsView(SessionRequiredAPIView):
                 return _err('Pick each colleague from the list.')
             if pid == user.pk:
                 return _err('You cannot nominate yourself.')
-            if pid in [p for p, _ in picks]:
+            if pid in [p for p, _, _ in picks]:
                 return _err('Each colleague can be nominated only once.')
             values = row.get('values')
             if not isinstance(values, list) or not values:
@@ -215,11 +272,20 @@ class MyNominationsView(SessionRequiredAPIView):
                 return _err('Pick the values from the list.')
             if len(values) > MAX_VALUES:
                 return _err(f'Tick at most {MAX_VALUES} values for each colleague.')
-            picks.append((pid, [k for k in VALUE_KEYS if k in values]))   # keep the page's order
+            reason = str(row.get('reason') or '').strip()[:MAX_REASON]
+            # keep the page's order for the values
+            picks.append((pid, [k for k in VALUE_KEYS if k in values], reason))
 
-        people = {u.pk: u for u in PortalUser.objects.filter(pk__in=[p for p, _ in picks], is_active=True)}
+        people = {u.pk: u for u in PortalUser.objects.filter(pk__in=[p for p, _, _ in picks], is_active=True)}
         if len(people) != len(picks):
             return _err('One of those colleagues is not on the directory any more. Pick again.')
+
+        # "Everyone participating also takes one resolution." Optional, and
+        # checked here rather than after the save so a resolution too long
+        # to store cannot cost somebody their one send.
+        resolution = str((request.data or {}).get('resolution') or '').strip()
+        if len(resolution) > MAX_RESOLUTION:
+            return _err(f'Keep the resolution under {MAX_RESOLUTION} characters.')
 
         # Still atomic, and the delete stays: nothing should be able to leave
         # half a set behind, and the guard above is the only thing making the
@@ -228,8 +294,12 @@ class MyNominationsView(SessionRequiredAPIView):
             Nomination.objects.filter(month=month, nominator=user).delete()
             Nomination.objects.bulk_create([
                 Nomination(month=month, nominator=user, nominee=people[pid], values=values,
-                           **snapshot(people[pid], user))
-                for pid, values in picks])
+                           reason=reason, **snapshot(people[pid], user))
+                for pid, values, reason in picks])
+            if resolution:
+                Resolution.objects.update_or_create(
+                    month=month, user=user,
+                    defaults={'text': resolution, **resolution_snapshot(user)})
         return Response(_form(user))
 
 
@@ -269,8 +339,12 @@ class PeopleView(SessionRequiredAPIView):
 
 def _months():
     have = set(Nomination.objects.values_list('month', flat=True).distinct())
-    have.add(this_month())
-    return [{'key': m, 'label': month_label(m)} for m in sorted(have, reverse=True)]
+    have.add(current_round())
+    # `label` is the cycle's name and is blank until somebody sets one; the
+    # picker falls back to `key` so two unnamed rounds are still tellable
+    # apart. An employee never sees this list -- it is the results and admin
+    # screens choosing which round to read.
+    return [{'key': m, 'label': period_label(m)} for m in sorted(have, reverse=True)]
 
 
 def value_winners(ranked):
@@ -294,6 +368,58 @@ def value_winners(ranked):
     return out
 
 
+# The three Stars the launch plan announces beside the value winners:
+# "Winners: Sales, Head Office and Plant Stars". Which one somebody is in
+# comes from their EMPLOYEE CODE, not their location column -- the same
+# decision the attendance tool had to make, and for the same measured
+# reason: of 83 HO-coded people only 40 carry location DELHI-HO, 29 are
+# blank, and location DELHI is mostly field sales. The code is the only
+# thing right for all of them. `NA` is head office too (see
+# ATTENDANCE_HO_CODE_PREFIX, which is the list `HO,NA`).
+#
+# Plant is deliberately the REMAINDER rather than a prefix list: the signed
+# roster carries RK and C codes and four hundred people the portal has
+# never seen, so a list would quietly drop whoever HR codes differently
+# next. Everybody lands in exactly one Star.
+STAR_GROUPS = [
+    {'key': 'sales', 'name': 'Sales Star', 'prefixes': ('SL',)},
+    {'key': 'ho', 'name': 'Head Office Star', 'prefixes': ('HO', 'NA')},
+    {'key': 'plant', 'name': 'Plant Star', 'prefixes': ()},      # everything else
+]
+
+
+def star_group(code):
+    """Which Star a person competes for, from their employee code."""
+    c = (code or '').strip().upper()
+    for g in STAR_GROUPS:
+        if g['prefixes'] and c.startswith(g['prefixes']):
+            return g['key']
+    return 'plant'
+
+
+def group_winners(ranked):
+    """The most-nominated person in each of Sales, Head Office and Plant.
+
+    Same two rules as `value_winners`: a tie returns **everybody tied**, and
+    a group nobody was nominated in returns an empty list rather than being
+    left out, so all three always render.
+
+    This counts total nominations, not any one value -- it is the "who did
+    this office thank most" question, which is a different one from "who
+    best lives Integrity", and both get announced.
+    """
+    out = []
+    for g in STAR_GROUPS:
+        mine = [r for r in ranked if star_group(r['person'].get('employeeCode')) == g['key']]
+        top = max((r['count'] for r in mine), default=0)
+        people = ([{'person': r['person'], 'count': r['count']} for r in mine
+                   if r['count'] == top] if top > 0 else [])
+        out.append({'group': {'key': g['key'], 'name': g['name']},
+                    'top': top, 'tied': len(people) > 1, 'people': people,
+                    'nominated': len(mine)})
+    return out
+
+
 def results(month, with_by=True):
     rows = {}
     totals = {k: 0 for k in VALUE_KEYS}
@@ -312,20 +438,36 @@ def results(month, with_by=True):
         r['by'].append({'name': n.nominator_name or n.nominator.name,
                         'employeeCode': n.nominator_code or n.nominator.employee_code,
                         'department': n.nominator_department or n.nominator.department,
-                        'values': n.values})
+                        'values': n.values, 'reason': n.reason})
     ranked = sorted(rows.values(), key=lambda r: (-r['count'], -sum(r['values'].values()), r['person']['name']))
     winners = value_winners(ranked)
+    stars = group_winners(ranked)
+    # Resolutions are personal promises, not part of the announcement, so
+    # they ride with `by` -- the grant sees them, an employee reading an
+    # announced round does not. Same reason and the same switch.
+    rez = []
+    if with_by:
+        rez = [{'name': r.user_name or r.user.name,
+                'employeeCode': r.user_code or r.user.employee_code,
+                'department': r.user_department or r.user.department,
+                'text': r.text}
+               for r in (Resolution.objects.filter(month=month)
+                         .select_related('user').order_by('user_name'))]
     if not with_by:
         # The counts are what gets announced; who nominated whom is not part
         # of it. Dropped here rather than hidden on the page, so a reader of
         # the network tab learns no more than a reader of the screen.
+        # `reason` goes with it: it names a colleague and says what they did,
+        # which is the nominator's words about them, not a published count.
         ranked = [{k: val for k, val in r.items() if k != 'by'} for r in ranked]
     return {
-        'month': month, 'monthLabel': month_label(month), 'months': _months(), 'values': VALUES,
+        'resolutions': rez,
+        'month': month, 'monthLabel': period_label(month), 'months': _months(), 'values': VALUES,
         'counts': {'nominators': len(nominators), 'nominees': len(rows),
                    'nominations': sum(r['count'] for r in ranked)},
         'valueTotals': totals,
         'winners': winners,
+        'stars': stars,
         'withBy': with_by,
         'cycle': _cycle_block(month),
         'rows': ranked,
@@ -348,8 +490,12 @@ def participation(month):
     for n in (Nomination.objects.filter(month=month)
               .select_related('nominee').order_by('nominee_name')):
         row = sent.setdefault(n.nominator_id, {'at': n.updated_at, 'picks': []})
-        row['picks'].append({'person': _snapshot_person(n), 'values': n.values})
+        row['picks'].append({'person': _snapshot_person(n), 'values': n.values,
+                             'reason': n.reason})
         row['at'] = max(row['at'], n.updated_at)
+
+    # Everyone's resolution for the round, in one query beside the picks.
+    resolutions = dict(Resolution.objects.filter(month=month).values_list('user_id', 'text'))
 
     depts, no_email, people = {}, 0, []
     for u in PortalUser.objects.filter(is_active=True).order_by('name'):
@@ -365,15 +511,17 @@ def participation(month):
         people.append({**_person(u), 'department': key,
                        'submitted': bool(mine),
                        'sentAt': mine['at'].isoformat() if mine else None,
-                       'picks': mine['picks'] if mine else []})
+                       'picks': mine['picks'] if mine else [],
+                       'resolution': resolutions.get(u.pk, '')})
     for d in depts.values():
         d['share'] = round(d['nominated'] * 100 / d['people']) if d['people'] else 0
     eligible = len(people)
     done = sum(1 for p in people if p['submitted'])
     return {
-        'month': month, 'monthLabel': month_label(month), 'months': _months(),
+        'month': month, 'monthLabel': period_label(month), 'months': _months(),
         'counts': {'eligible': eligible, 'nominated': done,
                    'yetToNominate': eligible - done, 'noEmail': no_email,
+                   'resolutions': sum(1 for p in people if p['resolution']),
                    'share': round(done * 100 / eligible) if eligible else 0},
         'departments': sorted(depts.values(), key=lambda d: (-d['share'], d['department'])),
         # Everybody who can take part, submitted or not, each carrying what
@@ -385,7 +533,9 @@ def participation(month):
 
 def _month_param(request):
     m = (request.query_params.get('month') or '').strip()
-    return m if len(m) == 7 and m[4] == '-' and m[:4].isdigit() and m[5:].isdigit() else this_month()
+    # Defaults to the live round, not the calendar month, so Results and
+    # Taking part open on the one people are actually in.
+    return m if len(m) == 7 and m[4] == '-' and m[:4].isdigit() and m[5:].isdigit() else current_round()
 
 
 class ResultsView(SessionRequiredAPIView):
@@ -430,7 +580,7 @@ def _superadmin(request):
 
 def _cycle_row(c):
     return {
-        'month': c.month, 'monthLabel': month_label(c.month), 'title': c.title,
+        'month': c.month, 'monthLabel': period_label(c.month), 'title': c.title,
         'opensOn': c.opens_on.isoformat() if c.opens_on else None,
         'closesOn': c.closes_on.isoformat() if c.closes_on else None,
         'isOpen': c.is_open(), 'whyShut': c.why_shut(),
@@ -465,12 +615,14 @@ class CyclesView(SessionRequiredAPIView):
         # Every month that has nominations in it, plus this one, so a month
         # somebody nominated in before any cycle existed is still listed and
         # can be given a window and announced.
-        months = set(have) | set(Nomination.objects.values_list('month', flat=True)) | {this_month()}
+        months = (set(have) | set(Nomination.objects.values_list('month', flat=True))
+                  | {this_month(), current_round()})
         rows = []
         for m in sorted(months, reverse=True):
             c = have.get(m) or Cycle(month=m)
             rows.append(_cycle_row(c))
-        return Response({'cycles': rows, 'thisMonth': this_month()})
+        return Response({'cycles': rows, 'thisMonth': this_month(),
+                         'currentRound': current_round()})
 
     def post(self, request):
         user, err = _superadmin(request)
@@ -568,11 +720,11 @@ class ClearPersonView(SessionRequiredAPIView):
         rows = Nomination.objects.filter(month=month, nominator=person)
         n = rows.count()
         if not n:
-            return _err(f'{person.name} has not sent anything for {month_label(month)}.')
+            return _err(f'{person.name} has not sent anything{_for(period_label(month))}.')
         rows.delete()
         log_activity(actor, 'deleted', obj=person, request=request,
                      summary=f'Cleared {person.name}\'s {n} nominations for '
-                             f'{month_label(month)} so they can send again')
+                             f'{period_label(month) or month} so they can send again')
         return Response({'cleared': n, 'person': _person(person), 'month': month})
 
 
@@ -603,11 +755,11 @@ class ResetCycleView(SessionRequiredAPIView):
         rows = Nomination.objects.filter(month=month)
         n = rows.count()
         if not n:
-            return _err(f'There is nothing to delete in {month_label(month)}.')
+            return _err(f'There is nothing to delete{_in(period_label(month))}.')
         people = rows.values('nominator_id').distinct().count()
         rows.delete()
         log_activity(actor, 'deleted', object_type='cycle', request=request,
-                     summary=f'RESET nominations for {month_label(month)}: deleted {n} '
+                     summary=f'RESET nominations for {period_label(month) or month}: deleted {n} '
                              f'nominations sent by {people} colleagues')
         return Response({'deleted': n, 'people': people, 'month': month})
 
@@ -622,7 +774,8 @@ def workbook(data):
     names = [f"{v['letter']} - {v['name']}" for v in VALUES]
 
     def sheet(ws, title, header, widths):
-        ws['A1'] = f"APIS India - Nominations, {data['monthLabel']}"
+        ws['A1'] = ('APIS UPLIFT Stars'
+                    + (f" - {data['monthLabel']}" if data.get('monthLabel') else ''))
         ws['A1'].font = Font(bold=True, size=14, color='92400E')
         ws['A2'] = title
         ws['A2'].font = Font(italic=True, color='64748B')
@@ -649,6 +802,20 @@ def workbook(data):
             ws0.append([w['value']['name'] + (' (tie)' if w['tied'] else ''),
                         p['name'], p['employeeCode'], p['department'], person['count']])
 
+    wsS = wb.create_sheet('Sales, HO and Plant Stars')
+    sheet(wsS, 'The most-nominated person in each, by employee code (SL / HO+NA / the rest). '
+               'A tie lists everybody tied.',
+          ['Star', 'Winner', 'Employee code', 'Department', 'Nominations', 'People nominated in this group'],
+          [22, 26, 15, 24, 14, 28])
+    for g in data.get('stars', []):
+        if not g['people']:
+            wsS.append([g['group']['name'], 'Nobody nominated yet', '', '', 0, g['nominated']])
+            continue
+        for person in g['people']:
+            p = person['person']
+            wsS.append([g['group']['name'] + (' (tie)' if g['tied'] else ''),
+                        p['name'], p['employeeCode'], p['department'], person['count'], g['nominated']])
+
     ws = wb.create_sheet('By nominee')
     c = data['counts']
     sheet(ws, f"{c['nominees']} people nominated {c['nominations']} times by {c['nominators']} colleagues, "
@@ -661,17 +828,28 @@ def workbook(data):
                   + [r['values'][k] for k in VALUE_KEYS])
 
     ws2 = wb.create_sheet('Every nomination')
-    sheet(ws2, 'One row per nomination: who nominated whom, for which values',
+    sheet(ws2, 'One row per nomination: who nominated whom, for which values, and why',
           ['Nominee', 'Nominee code', 'Nominee department', 'Nominated by', 'Nominator code',
-           'Nominator department', 'Values'], [26, 15, 24, 26, 15, 24, 60])
+           'Nominator department', 'Values', 'What they did'], [26, 15, 24, 26, 15, 24, 44, 70])
     label = {v['key']: v['name'] for v in VALUES}
     for r in data['rows']:
         p = r['person']
         for b in r['by']:
             ws2.append([p['name'], p['employeeCode'], p['department'], b['name'], b['employeeCode'],
-                        b['department'], ', '.join(label.get(k, k) for k in b['values'])])
+                        b['department'], ', '.join(label.get(k, k) for k in b['values']),
+                        b.get('reason', '')])
+    rez = data.get('resolutions') or []
+    ws3 = wb.create_sheet('Resolutions')
+    sheet(ws3, f'{len(rez)} colleagues took a resolution. The surprise gift at the March town hall '
+               'is decided from this list, by people — nothing here records whether one was kept.',
+          ['Name', 'Employee code', 'Department', 'Their resolution'], [26, 15, 24, 80])
+    for r in rez:
+        ws3.append([r['name'], r['employeeCode'], r['department'], r['text']])
+    if not rez:
+        ws3.cell(row=5, column=1, value='Nobody has taken a resolution yet.')
+
     if not data['rows']:
-        ws.cell(row=5, column=2, value='Nobody has nominated anyone this month yet.')
+        ws.cell(row=5, column=2, value='Nobody has nominated anyone yet.')
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()

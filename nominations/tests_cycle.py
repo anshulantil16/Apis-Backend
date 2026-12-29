@@ -283,3 +283,164 @@ class ResetTests(Base):
         self.assertEqual(
             self.client.post(f'{BASE}/cycles/reset/', {'month': '2020-01', 'confirm': 'RESET'},
                              content_type='application/json', **self.auth(self.boss)).status_code, 400)
+
+
+class PeriodNameTests(Base):
+    """What the round is called -- and that it is never a calendar month.
+
+    The activity is a company-wide exercise a super admin opens and closes,
+    not something that happens every December. The page printed
+    "December 2026" in the hero, the tab, the form heading and four
+    sentences, which told every employee the opposite. The only name there
+    is is `Cycle.title`; with none set the screens leave the period out.
+    """
+
+    def label(self, user=None):
+        r = self.client.get(f'{BASE}/me/', **self.auth(user or self.me))
+        self.assertEqual(r.status_code, 200)
+        return r.json()['monthLabel']
+
+    def test_no_cycle_row_means_no_name_at_all(self):
+        self.assertEqual(self.label(), '')
+
+    def test_a_cycle_with_no_title_still_has_no_name(self):
+        Cycle.objects.create(month=self.month)
+        self.assertEqual(self.label(), '')
+
+    def test_the_title_is_the_name(self):
+        Cycle.objects.create(month=self.month, title='APIS UPLIFT Stars 2026')
+        self.assertEqual(self.label(), 'APIS UPLIFT Stars 2026')
+
+    def test_whitespace_only_is_not_a_name(self):
+        Cycle.objects.create(month=self.month, title='   ')
+        self.assertEqual(self.label(), '')
+
+    def test_the_month_name_is_never_produced(self):
+        """The guard against the whole bug: no label may be built from the key."""
+        from datetime import date as _d
+        for title in ('', 'APIS UPLIFT Stars 2026'):
+            Cycle.objects.update_or_create(month=self.month, defaults={'title': title})
+            got = self.label()
+            month_name = _d(int(self.month[:4]), int(self.month[5:7]), 1).strftime('%B')
+            self.assertNotIn(month_name, got)
+            self.assertNotIn(self.month, got)
+
+    def test_the_already_sent_refusal_reads_without_a_name(self):
+        self.put(self.pick(2))
+        r = self.put(self.pick(3))
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.json()['error'],
+                         'You have already sent your nominations. They cannot be changed.')
+
+    def test_the_already_sent_refusal_uses_the_name_when_there_is_one(self):
+        Cycle.objects.create(month=self.month, title='UPLIFT Stars 2026')
+        self.put(self.pick(2))
+        r = self.put(self.pick(3))
+        self.assertIn('for UPLIFT Stars 2026', r.json()['error'])
+
+    def test_results_and_participation_carry_the_same_name(self):
+        Cycle.objects.create(month=self.month, title='UPLIFT Stars 2026')
+        self.put(self.pick(2))
+        for path in ('results', 'participation'):
+            r = self.client.get(f'{BASE}/{path}/', **self.auth(self.hr))
+            self.assertEqual(r.json()['monthLabel'], 'UPLIFT Stars 2026', path)
+
+    def test_the_admin_picker_keeps_the_key_so_unnamed_rounds_differ(self):
+        """`label` may be blank; `key` is what tells two rounds apart."""
+        self.put(self.pick(2))
+        r = self.client.get(f'{BASE}/results/', **self.auth(self.hr)).json()
+        self.assertTrue(all(m['key'] for m in r['months']))
+
+    def test_clearing_someone_says_so_without_inventing_a_month(self):
+        r = self.client.post(f'{BASE}/cycles/clear/',
+                             {'month': self.month, 'personId': self.p[0].id},
+                             content_type='application/json', **self.auth(self.boss))
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.json()['error'], f'{self.p[0].name} has not sent anything.')
+
+
+class CurrentRoundTests(Base):
+    """Which round the form writes to, so a second one can be run at all.
+
+    The live round used to be the calendar month, which meant a round could
+    not be started, repeated or carried over a month end: a December round
+    closing on 5 January moved itself to an empty January round at midnight
+    on the 31st, and announcing one left no way to begin the next.
+    """
+
+    def dated(self, month, lo, hi, **kw):
+        return Cycle.objects.create(month=month, opens_on=lo, closes_on=hi, **kw)
+
+    def test_with_no_cycles_it_is_the_calendar_month(self):
+        from .views import current_round
+        self.assertEqual(current_round(), this_month())
+
+    def test_a_titled_cycle_with_no_dates_does_not_take_over(self):
+        """Otherwise every round ever named stays a candidate forever."""
+        from .views import current_round
+        Cycle.objects.create(month='2020-01', title='Some old round')
+        self.assertEqual(current_round(), this_month())
+
+    def test_an_open_dated_cycle_wins_over_the_calendar(self):
+        from .views import current_round
+        today = timezone.localdate()
+        self.dated('2020-05', today - timedelta(days=3), today + timedelta(days=3),
+                   title='UPLIFT Stars')
+        self.assertEqual(current_round(), '2020-05')
+
+    def test_a_round_that_runs_past_the_month_end_keeps_the_form(self):
+        """The real case: nominations close on 5 January, not 31 December."""
+        from .views import current_round
+        today = timezone.localdate()
+        self.dated('2026-12', today - timedelta(days=20), today + timedelta(days=7))
+        self.assertEqual(current_round(), '2026-12')
+        r = self.client.get(f'{BASE}/me/', **self.auth(self.me)).json()
+        self.assertEqual(r['month'], '2026-12')
+
+    def test_a_shut_cycle_does_not_take_over(self):
+        from .views import current_round
+        today = timezone.localdate()
+        self.dated('2020-05', today - timedelta(days=30), today - timedelta(days=1))
+        self.assertEqual(current_round(), this_month())
+
+    def test_an_announced_round_hands_over_to_the_next(self):
+        """Announce one, open the next -- the whole of the user's question."""
+        from .views import current_round
+        today = timezone.localdate()
+        done = self.dated('2020-05', today - timedelta(days=9), today + timedelta(days=9),
+                          title='Round one')
+        done.announced_at = timezone.now()
+        done.save()
+        self.assertEqual(current_round(), this_month())
+        self.dated('2020-06', today, today + timedelta(days=5), title='Round two')
+        self.assertEqual(current_round(), '2020-06')
+
+    def test_the_newest_key_wins_when_two_overlap(self):
+        from .views import current_round
+        today = timezone.localdate()
+        self.dated('2020-05', today - timedelta(days=5), today + timedelta(days=5))
+        self.dated('2020-06', today - timedelta(days=5), today + timedelta(days=5))
+        self.assertEqual(current_round(), '2020-06')
+
+    def test_a_superadmin_can_create_a_round_for_any_month(self):
+        """Including one in the future -- that is how the next one is started."""
+        r = self.client.post(f'{BASE}/cycles/', {
+            'month': '2027-03', 'title': 'APIS UPLIFT Stars 2027',
+            'opensOn': '2027-03-01', 'closesOn': '2027-03-31',
+        }, content_type='application/json', **self.auth(self.boss))
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()['title'], 'APIS UPLIFT Stars 2027')
+        self.assertTrue(Cycle.objects.filter(month='2027-03').exists())
+
+    def test_the_cycle_list_names_the_live_round(self):
+        today = timezone.localdate()
+        self.dated('2020-05', today - timedelta(days=1), today + timedelta(days=1))
+        r = self.client.get(f'{BASE}/cycles/', **self.auth(self.boss)).json()
+        self.assertEqual(r['currentRound'], '2020-05')
+        self.assertIn('2020-05', [c['month'] for c in r['cycles']])
+
+    def test_an_ordinary_employee_cannot_create_a_round(self):
+        r = self.client.post(f'{BASE}/cycles/', {'month': '2027-03'},
+                             content_type='application/json', **self.auth(self.me))
+        self.assertEqual(r.status_code, 403)
+        self.assertFalse(Cycle.objects.filter(month='2027-03').exists())

@@ -27,17 +27,28 @@ VALUES = [
 VALUE_KEYS = [v['key'] for v in VALUES]
 
 MIN_NOMINEES = 2
-MAX_NOMINEES = 6
+# Ten, as the launch plan says ("Nominate up to 10 colleagues who live our
+# UPLIFT values"). It was six, which was a guess made before the plan
+# existed. The server is the authority on this and the page mirrors it, so
+# raising it is this line -- nothing else hard-codes a six.
+MAX_NOMINEES = 10
 MAX_VALUES = 4          # ticked per person nominated (at least one)
+# "Add one line on what they did." A reason is optional -- a nomination
+# without one is still a nomination and refusing it would cost more
+# nominations than the reasons are worth -- but it is the thing worth
+# reading out at the review, so it is asked for on every card.
+MAX_REASON = 300
+MAX_RESOLUTION = 500
 
 
 class Nomination(models.Model):
     """One person nominating one colleague in one month, with the values
     (1 to MAX_VALUES of VALUE_KEYS) they are nominated for.
 
-    A month's nominations are saved as a set - 2 to 6 colleagues, never
-    oneself - and saving again replaces the set, so the unique constraint
-    below is the whole of "one nomination per colleague per month".
+    A round's nominations are saved as a set - MIN_NOMINEES to
+    MAX_NOMINEES colleagues, never oneself - in one go, and sending is
+    once per round, so the unique constraint below is the whole of "one
+    nomination per colleague per round".
 
     **Both people are snapshotted beside their foreign key**, the same way
     ``accounts.Wish`` snapshots its sender, and for a stronger reason: this
@@ -55,6 +66,8 @@ class Nomination(models.Model):
     nominator = models.ForeignKey(PortalUser, on_delete=models.CASCADE, related_name='nominations_given')
     nominee = models.ForeignKey(PortalUser, on_delete=models.CASCADE, related_name='nominations_received')
     values = models.JSONField(default=list)
+    # One line on what they actually did. Optional; see MAX_REASON.
+    reason = models.CharField(max_length=MAX_REASON, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -163,3 +176,56 @@ class Cycle(models.Model):
     @classmethod
     def for_month(cls, month):
         return cls.objects.filter(month=month).first()
+
+
+class Resolution(models.Model):
+    """One person's own promise for the year ahead, taken alongside their
+    nominations.
+
+    From the launch plan: "Everyone participating also takes one resolution
+    for 2027. The one living to the resolution - be it personal or
+    professional - will be awarded with a surprise gift on the town hall day
+    celebrations March 2027."
+
+    **It is a separate table from Nomination, not a column on it**, because
+    it is a different fact about a different person. A nomination is about a
+    colleague and there are up to ten of them; a resolution is about
+    yourself and there is exactly one. Hanging it off one of the ten
+    nomination rows would make "whose resolution is this" depend on which
+    colleague happened to be saved first, and clearing one person's
+    nominations (`cycles/clear/`) would throw their promise away with them.
+
+    **There is no "kept it" flag here and that is deliberate.** The gift is
+    decided at a town hall in March by people, not by a tick somebody could
+    set in a console; recording a judgement about whether a colleague lived
+    up to a personal promise is not something this tool should hold.
+
+    The author is snapshotted for the same reason the nominations are: this
+    is read and read out months later, and a rename or a leaver must not
+    rewrite or erase it.
+    """
+    id = models.AutoField(primary_key=True)
+    month = models.CharField(max_length=7, db_index=True)      # the round's key
+    user = models.ForeignKey(PortalUser, on_delete=models.CASCADE, related_name='resolutions')
+    text = models.CharField(max_length=MAX_RESOLUTION)
+    user_name = models.CharField(max_length=200, blank=True)
+    user_code = models.CharField(max_length=50, blank=True)
+    user_department = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['id']
+        constraints = [models.UniqueConstraint(fields=['month', 'user'],
+                                               name='one_resolution_a_round')]
+
+    def __str__(self):
+        return f'{self.month}: {self.user_name or self.user_id}'
+
+
+def resolution_snapshot(user):
+    return {
+        'user_name': user.name or '',
+        'user_code': user.employee_code or '',
+        'user_department': user.department or '',
+    }

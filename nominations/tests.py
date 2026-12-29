@@ -16,7 +16,7 @@ class NominationTests(TestCase):
                                             app_access=[AppKey.NOMINATIONS_RESULTS.value])
         self.p = [PortalUser.objects.create(employee_code=f'E{i}', email=f'p{i}@example.com',
                                             name=f'Person {i}', department='Sales')
-                  for i in range(1, 8)]
+                  for i in range(1, 13)]
 
     def auth(self, u):
         return {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(u)}'}
@@ -32,21 +32,22 @@ class NominationTests(TestCase):
         self.assertEqual(self.client.get(f'{BASE}/me/').status_code, 401)
         body = self.client.get(f'{BASE}/me/', **self.auth(self.me)).json()
         self.assertEqual(len(body['values']), 8)
-        self.assertEqual((body['min'], body['max'], body['maxValues']), (2, 6, 4))
+        self.assertEqual((body['min'], body['max'], body['maxValues']), (2, 10, 4))
         self.assertFalse(body['canSeeResults'])
 
-    def test_two_to_six_colleagues(self):
+    def test_two_to_ten_colleagues(self):
         """A refused send does not use up the one go, so the too-few and
         too-many attempts can be followed by a real one."""
         self.assertEqual(self.put(self.pick(1)).status_code, 400)
-        self.assertEqual(self.put(self.pick(7)).status_code, 400)
+        self.assertEqual(self.put(self.pick(11)).status_code, 400)
         self.assertEqual(self.put(self.pick(2)).status_code, 200)
         self.assertEqual(Nomination.objects.filter(nominator=self.me).count(), 2)
 
-    def test_six_is_allowed(self):
+    def test_ten_is_allowed(self):
+        """The launch plan says up to ten; six was a guess that predated it."""
         other = PortalUser.objects.create(employee_code='E90', email='other@example.com', name='Other')
-        self.assertEqual(self.put(self.pick(6), user=other).status_code, 200)
-        self.assertEqual(Nomination.objects.filter(nominator=other).count(), 6)
+        self.assertEqual(self.put(self.pick(10), user=other).status_code, 200)
+        self.assertEqual(Nomination.objects.filter(nominator=other).count(), 10)
 
     def test_it_can_only_be_sent_once(self):
         """It used to replace the month's set. A nomination is something you
