@@ -7,13 +7,13 @@ what the results and the Excel read.
 """
 from django.contrib import admin
 
-from .models import Cycle, Nomination
+from .models import Cycle, Nomination, Resolution
 
 
 @admin.register(Nomination)
 class NominationAdmin(admin.ModelAdmin):
     list_display = ('month', 'nominator_name', 'nominator_code', 'nominee_name',
-                    'nominee_code', 'nominee_department', 'updated_at')
+                    'nominee_code', 'nominee_department', 'reason', 'updated_at')
     list_filter = ('month', 'nominee_department')
     search_fields = ('nominator_name', 'nominator_code', 'nominee_name', 'nominee_code')
     readonly_fields = ('created_at', 'updated_at')
@@ -28,3 +28,20 @@ class CycleAdmin(admin.ModelAdmin):
     list_display = ('month', 'title', 'opens_on', 'closes_on', 'announced_at', 'announced_by_name')
     list_filter = ('announced_at',)
     ordering = ('-month',)
+
+
+@admin.register(Resolution)
+class ResolutionAdmin(admin.ModelAdmin):
+    """One person's promise for the year, required alongside their send.
+
+    Registered for the same reason as the nominations: somebody with database
+    access has to be able to answer "did this save" on a server without a SQL
+    client. It matters a little more here -- the surprise gift at the March
+    town hall is decided from this list, and the only other way to read one is
+    the .xlsx or the results screen, both behind the results grant.
+    """
+    list_display = ('month', 'user_name', 'user_code', 'user_department', 'text', 'updated_at')
+    list_filter = ('month', 'user_department')
+    search_fields = ('user_name', 'user_code', 'text')
+    readonly_fields = ('created_at', 'updated_at')
+    ordering = ('-month', 'user_name')

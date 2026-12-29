@@ -1,7 +1,7 @@
 """Nominations - every employee nominates colleagues for the company values.
 
   GET  /api/nominations/me/                 this month's form: values, rules, my picks
-  PUT  /api/nominations/me/                 {nominations: [{id, values: [key, ...]}]}
+  PUT  /api/nominations/me/                 {nominations: [{id, values: [key, ...], reason}], resolution}
   GET  /api/nominations/people/?all=1       every colleague, for the picker (never yourself)
   GET  /api/nominations/people/?q=           the same, searched
   GET  /api/nominations/results/?month=     everybody's picks, counted (granted)
@@ -30,9 +30,12 @@ still running are a half-finished count that changes under people, and
 publishing them turns the activity into a running scoreboard; a result is
 published once, deliberately, by somebody who decided it was time.
 
-The rules are the server's, the page only mirrors them: 2 to 6 colleagues a
-month, each with 1 to 4 of the 8 values, nobody twice, never yourself, and
-only people currently on the directory. A month is the IST calendar month.
+The rules are the server's, the page only mirrors them: 2 to 10 colleagues a
+round, each with 1 to 4 of the 8 values, nobody twice, never yourself, and
+only people currently on the directory. A reason per colleague is optional;
+**the one resolution for the year ahead is required to send.** The round's
+key is 'YYYY-MM' but the live round is `current_round()`, not the calendar
+month -- an open cycle wins over the clock.
 
 **Sending is once per employee per month.** The first PUT saves the set and
 every later one is refused: a nomination is a thing somebody says about a
@@ -155,6 +158,20 @@ def _snapshot_person(n):
             'designation': n.nominee_designation or n.nominee.designation}
 
 
+def _text(v):
+    """A text field's value, or '' if what arrived was not text.
+
+    **Never `str(v)`.** Both of these are read by people -- a reason is read
+    out at the review, a resolution at the March town hall, and both go into
+    the .xlsx -- and `str()` turns a JSON list, object or boolean into its
+    Python repr and stores that: a resolution of `["x"]` was saved, happily
+    and with a 200, as the eight characters `['x']`. Anything that is not a
+    string is not a sentence somebody wrote, so it is dropped. The resolution
+    is then refused by the empty check above it, which is the right answer.
+    """
+    return v.strip() if isinstance(v, str) else ''
+
+
 def _err(msg, status=400):
     return Response({'error': msg}, status=status)
 
@@ -257,8 +274,15 @@ class MyNominationsView(SessionRequiredAPIView):
 
         picks = []
         for row in rows:
+            # A row has to BE an object. `(row or {})` only guards null, so a
+            # bare string or number in the list reached `.get` and came back
+            # as an unhandled AttributeError -- a 500 where the answer is a
+            # 400. No page sends that, but the server is the authority and a
+            # malformed body is a refusal, not a crash.
+            if not isinstance(row, dict):
+                return _err('Pick each colleague from the list.')
             try:
-                pid = int((row or {}).get('id'))
+                pid = int(row.get('id'))
             except (TypeError, ValueError):
                 return _err('Pick each colleague from the list.')
             if pid == user.pk:
@@ -272,7 +296,7 @@ class MyNominationsView(SessionRequiredAPIView):
                 return _err('Pick the values from the list.')
             if len(values) > MAX_VALUES:
                 return _err(f'Tick at most {MAX_VALUES} values for each colleague.')
-            reason = str(row.get('reason') or '').strip()[:MAX_REASON]
+            reason = _text(row.get('reason'))[:MAX_REASON]
             # keep the page's order for the values
             picks.append((pid, [k for k in VALUE_KEYS if k in values], reason))
 
@@ -289,7 +313,7 @@ class MyNominationsView(SessionRequiredAPIView):
         # Checked here rather than after the save so neither a missing nor an
         # over-long resolution can cost somebody their one send: nothing is
         # written until every rule has passed.
-        resolution = str((request.data or {}).get('resolution') or '').strip()
+        resolution = _text((request.data or {}).get('resolution'))
         if not resolution:
             return _err('Write your one resolution for the year before you send.')
         if len(resolution) > MAX_RESOLUTION:
@@ -784,7 +808,7 @@ def workbook(data):
     names = [f"{v['letter']} - {v['name']}" for v in VALUES]
 
     def sheet(ws, title, header, widths):
-        ws['A1'] = ('APIS UPLIFT Stars'
+        ws['A1'] = ('UPLIFT Stars'
                     + (f" - {data['monthLabel']}" if data.get('monthLabel') else ''))
         ws['A1'].font = Font(bold=True, size=14, color='92400E')
         ws['A2'] = title
@@ -873,6 +897,8 @@ class ResultsDownloadView(SessionRequiredAPIView):
         data = results(_month_param(request), with_by=True)
         resp = HttpResponse(workbook(data),
                             content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-        resp['Content-Disposition'] = f'attachment; filename="Nominations_{data["month"]}.xlsx"'
+        # The round key, not a label: a file is filed by something that sorts
+        # and is unique, and a round's title can be blank or repeated.
+        resp['Content-Disposition'] = f'attachment; filename="UPLIFT-Stars_{data["month"]}.xlsx"'
         resp['Access-Control-Expose-Headers'] = 'Content-Disposition'
         return resp
