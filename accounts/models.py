@@ -77,7 +77,7 @@ class AppKey(models.TextChoices):
     IDENTITY_CARDS = 'identity-cards', 'Identity Cards'
     # Everybody's value nominations, counted (nominations/views.py). The form
     # itself is open to every employee and needs no grant; this is the results.
-    NOMINATIONS_RESULTS = 'nominations-results', 'Nominations - results'
+    NOMINATIONS_RESULTS = 'nominations-results', 'UPLIFT Stars - results'
 
 
 # A grant that also opens another tool: full access to the NPD tracker is no

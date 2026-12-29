@@ -77,11 +77,63 @@ def this_month():
     return timezone.localdate().strftime('%Y-%m')
 
 
-def month_label(month):
-    try:
-        return date(int(month[:4]), int(month[5:7]), 1).strftime('%B %Y')
-    except (TypeError, ValueError):
-        return month
+def current_round():
+    """The round the form writes to, and the one the page opens on.
+
+    **An open cycle wins over the calendar.** A round is a company-wide
+    exercise somebody opens and closes -- running one in December and the
+    next in January is normal, and so is a December round that closes on
+    5 January. Keying the live round to `this_month()` meant the form
+    silently moved to a new, empty round at midnight on the 31st while the
+    one people were taking part in was still open.
+
+    A cycle only takes over if it says when it runs, is inside that window,
+    and has not been announced. Three deliberate narrowings:
+
+    - **Dates required.** A row with a title and no dates is "open" by the
+      no-row rule, so without this every named round ever created would be
+      a candidate forever.
+    - **Not announced.** A published round is finished; the next send
+      belongs to the next round.
+    - **Newest key wins** where two still overlap, so the answer is never
+      arbitrary.
+
+    With no dated cycle this returns `this_month()`, which is exactly what
+    the tool did before cycles existed -- so an install that has not set a
+    window sees no change at all.
+    """
+    today = timezone.localdate()
+    for c in Cycle.objects.filter(announced_at__isnull=True).order_by('-month'):
+        if (c.opens_on or c.closes_on) and c.is_open(today):
+            return c.month
+    return this_month()
+
+
+def period_label(month):
+    """What to call this round of nominations, or '' if nobody has named it.
+
+    **Never the calendar month.** The activity is a company-wide exercise a
+    super admin opens and closes, not something that happens every December,
+    and printing "December 2026" across the page told every employee the
+    opposite. A `Cycle.title` is the only name there is; where none is set
+    the screens leave the period out of the sentence entirely rather than
+    inventing one from the key.
+
+    The 'YYYY-MM' key is still the identifier underneath -- it is what rows
+    are stored against and what the admin picker tells rows apart by. It is
+    simply not a label to show an employee.
+    """
+    c = Cycle.for_month(month)
+    return (c.title or '').strip() if c else ''
+
+
+def _for(label):
+    """' for <name>' or '' -- so one sentence reads correctly either way."""
+    return f' for {label}' if label else ''
+
+
+def _in(label):
+    return f' in {label}' if label else ''
 
 
 def _person(u):
@@ -143,12 +195,12 @@ def _may_read_results(user, month):
 
 
 def _form(user):
-    month = this_month()
+    month = current_round()
     mine = (Nomination.objects.filter(month=month, nominator=user)
             .select_related('nominee').order_by('id'))
     saved = max((n.updated_at for n in mine), default=None)
     return {
-        'month': month, 'monthLabel': month_label(month),
+        'month': month, 'monthLabel': period_label(month),
         'values': VALUES, 'min': MIN_NOMINEES, 'max': MAX_NOMINEES, 'maxValues': MAX_VALUES,
         'nominations': [{'person': _person(n.nominee), 'values': n.values} for n in mine],
         'savedAt': saved.isoformat() if saved else None,
@@ -177,13 +229,13 @@ class MyNominationsView(SessionRequiredAPIView):
         user, err = require_user(request)
         if err:
             return err
-        month = this_month()
+        month = current_round()
 
         # Already sent beats every other refusal: it is the one about THEM,
         # and telling somebody the month has closed when the real answer is
         # that they took part three weeks ago helps nobody.
         if Nomination.objects.filter(month=month, nominator=user).exists():
-            return _err(f'You have already sent your nominations for {month_label(month)}. '
+            return _err(f'You have already sent your nominations{_for(period_label(month))}. '
                         f'They cannot be changed.')
 
         cycle = Cycle.for_month(month)
@@ -269,8 +321,12 @@ class PeopleView(SessionRequiredAPIView):
 
 def _months():
     have = set(Nomination.objects.values_list('month', flat=True).distinct())
-    have.add(this_month())
-    return [{'key': m, 'label': month_label(m)} for m in sorted(have, reverse=True)]
+    have.add(current_round())
+    # `label` is the cycle's name and is blank until somebody sets one; the
+    # picker falls back to `key` so two unnamed rounds are still tellable
+    # apart. An employee never sees this list -- it is the results and admin
+    # screens choosing which round to read.
+    return [{'key': m, 'label': period_label(m)} for m in sorted(have, reverse=True)]
 
 
 def value_winners(ranked):
@@ -321,7 +377,7 @@ def results(month, with_by=True):
         # the network tab learns no more than a reader of the screen.
         ranked = [{k: val for k, val in r.items() if k != 'by'} for r in ranked]
     return {
-        'month': month, 'monthLabel': month_label(month), 'months': _months(), 'values': VALUES,
+        'month': month, 'monthLabel': period_label(month), 'months': _months(), 'values': VALUES,
         'counts': {'nominators': len(nominators), 'nominees': len(rows),
                    'nominations': sum(r['count'] for r in ranked)},
         'valueTotals': totals,
@@ -371,7 +427,7 @@ def participation(month):
     eligible = len(people)
     done = sum(1 for p in people if p['submitted'])
     return {
-        'month': month, 'monthLabel': month_label(month), 'months': _months(),
+        'month': month, 'monthLabel': period_label(month), 'months': _months(),
         'counts': {'eligible': eligible, 'nominated': done,
                    'yetToNominate': eligible - done, 'noEmail': no_email,
                    'share': round(done * 100 / eligible) if eligible else 0},
@@ -385,7 +441,9 @@ def participation(month):
 
 def _month_param(request):
     m = (request.query_params.get('month') or '').strip()
-    return m if len(m) == 7 and m[4] == '-' and m[:4].isdigit() and m[5:].isdigit() else this_month()
+    # Defaults to the live round, not the calendar month, so Results and
+    # Taking part open on the one people are actually in.
+    return m if len(m) == 7 and m[4] == '-' and m[:4].isdigit() and m[5:].isdigit() else current_round()
 
 
 class ResultsView(SessionRequiredAPIView):
@@ -430,7 +488,7 @@ def _superadmin(request):
 
 def _cycle_row(c):
     return {
-        'month': c.month, 'monthLabel': month_label(c.month), 'title': c.title,
+        'month': c.month, 'monthLabel': period_label(c.month), 'title': c.title,
         'opensOn': c.opens_on.isoformat() if c.opens_on else None,
         'closesOn': c.closes_on.isoformat() if c.closes_on else None,
         'isOpen': c.is_open(), 'whyShut': c.why_shut(),
@@ -465,12 +523,14 @@ class CyclesView(SessionRequiredAPIView):
         # Every month that has nominations in it, plus this one, so a month
         # somebody nominated in before any cycle existed is still listed and
         # can be given a window and announced.
-        months = set(have) | set(Nomination.objects.values_list('month', flat=True)) | {this_month()}
+        months = (set(have) | set(Nomination.objects.values_list('month', flat=True))
+                  | {this_month(), current_round()})
         rows = []
         for m in sorted(months, reverse=True):
             c = have.get(m) or Cycle(month=m)
             rows.append(_cycle_row(c))
-        return Response({'cycles': rows, 'thisMonth': this_month()})
+        return Response({'cycles': rows, 'thisMonth': this_month(),
+                         'currentRound': current_round()})
 
     def post(self, request):
         user, err = _superadmin(request)
@@ -568,11 +628,11 @@ class ClearPersonView(SessionRequiredAPIView):
         rows = Nomination.objects.filter(month=month, nominator=person)
         n = rows.count()
         if not n:
-            return _err(f'{person.name} has not sent anything for {month_label(month)}.')
+            return _err(f'{person.name} has not sent anything{_for(period_label(month))}.')
         rows.delete()
         log_activity(actor, 'deleted', obj=person, request=request,
                      summary=f'Cleared {person.name}\'s {n} nominations for '
-                             f'{month_label(month)} so they can send again')
+                             f'{period_label(month) or month} so they can send again')
         return Response({'cleared': n, 'person': _person(person), 'month': month})
 
 
@@ -603,11 +663,11 @@ class ResetCycleView(SessionRequiredAPIView):
         rows = Nomination.objects.filter(month=month)
         n = rows.count()
         if not n:
-            return _err(f'There is nothing to delete in {month_label(month)}.')
+            return _err(f'There is nothing to delete{_in(period_label(month))}.')
         people = rows.values('nominator_id').distinct().count()
         rows.delete()
         log_activity(actor, 'deleted', object_type='cycle', request=request,
-                     summary=f'RESET nominations for {month_label(month)}: deleted {n} '
+                     summary=f'RESET nominations for {period_label(month) or month}: deleted {n} '
                              f'nominations sent by {people} colleagues')
         return Response({'deleted': n, 'people': people, 'month': month})
 
