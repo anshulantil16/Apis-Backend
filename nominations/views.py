@@ -68,7 +68,8 @@ import io
 from datetime import date
 
 from django.db import transaction
-from django.db.models import Q
+from django.core.cache import cache
+from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework.response import Response
@@ -77,6 +78,7 @@ from accounts.auth import SessionRequiredAPIView, require_app, require_user
 from accounts.models import AppKey, PortalUser
 
 from accounts.moderation import log_activity
+from config.tz import ist_day_start
 
 from .models import (MAX_NOMINEES, MAX_REASON, MAX_RESOLUTION, MAX_VALUES,
                      MIN_NOMINEES, VALUE_KEYS, VALUES,
@@ -255,6 +257,131 @@ def _may_read_results(user, month):
     return (bool(c and c.announced)), False
 
 
+# ── The pulse: how the round is going, for EVERYBODY ────────────────────────
+#
+# Asked for on 30-12-2026 -- show the department standings the admin console
+# already has on the page every employee opens, "so that it inspire EMP to
+# fill ... everyone fill it early".
+#
+# **This is the one thing in this app that publishes participation to people
+# without the grant, so what it may carry is a short list and the floor below
+# is the whole of its safety.** Aggregates only: how many sent, by department.
+# Never a name, never a pick, never a reason or a resolution, and never a
+# list of who has NOT sent -- that last one is the one somebody would reach
+# for next and it is a public list of colleagues to chase.
+#
+# `PULSE_MIN_DEPT` is not a tidiness rule, it is the privacy rule. A
+# department of one that reads "1 of 1" says that named person nominated; a
+# department of two at 50% narrows it to a pair. Below the floor a department
+# is counted into the company total and ranked nowhere, and that includes the
+# reader's OWN department -- the temptation is to make an exception there
+# because "they know their own team", but a three-person team reading "1 of 3"
+# where they are the 1 has learnt something about the other two.
+#
+# There is deliberately **no bottom five**. Ranking the leaders is an
+# invitation; naming the stragglers is a different thing being done to people,
+# it was not asked for, and a department at the foot of it is usually one
+# whose people are on a plant floor rather than at a desk.
+PULSE_MIN_DEPT = 5
+PULSE_TOP = 5
+PULSE_CACHE_SECONDS = 60
+
+
+def pulse_changed(month):
+    """Drop the cached standings for a round whose nominations just moved.
+
+    Called wherever a `Nomination` row is written or deleted. Without it the
+    band is stale for up to a minute at the two moments it matters most: the
+    instant somebody sends -- when it should show their own send having moved
+    the figure, which is most of why it is on the page -- and just after a
+    reset, when it would otherwise go on counting rows that no longer exist.
+    """
+    cache.delete(f'nom_pulse_{month}')
+
+
+def _dept_name(v):
+    """One spelling of a department, matching `participation()`."""
+    return (v or '').strip() or 'Not stated'
+
+
+def pulse(month, user):
+    """Aggregate standings for the round, safe for every signed-in employee.
+
+    Three cheap `GROUP BY`s and no per-person loop: this rides on `_form`,
+    which every employee hits on every page load, so it must not be
+    `participation()` (which walks all ~700 directory rows and every
+    nomination to build what one admin screen needs). The company figures are
+    cached for a minute; the caller's own department is resolved from that
+    cached table rather than queried, so the cache cannot make one person's
+    row disagree with the standings beside it.
+    """
+    cached = cache.get(f'nom_pulse_{month}')
+    if cached is None:
+        # Eligible = active, with an address they could sign in with. Same
+        # rule as participation(): somebody HRMS holds no email for cannot
+        # nominate anybody, so counting them would put a floor under every
+        # share that no amount of nominating could lift.
+        people = {}
+        for r in (PortalUser.objects.filter(is_active=True)
+                  .exclude(email='').exclude(email__isnull=True)
+                  .values('department').annotate(n=Count('id'))):
+            people[_dept_name(r['department'])] = people.get(_dept_name(r['department']), 0) + r['n']
+
+        # Who has sent, by the department snapshotted on their own rows. The
+        # snapshot, not the live directory, for the same reason the results
+        # read it: a transfer must not move somebody's nomination between
+        # departments after the fact.
+        sent = {}
+        for r in (Nomination.objects.filter(month=month)
+                  .values('nominator_department')
+                  .annotate(n=Count('nominator_id', distinct=True))):
+            k = _dept_name(r['nominator_department'])
+            sent[k] = sent.get(k, 0) + r['n']
+
+        rows = []
+        for name, n_people in people.items():
+            n_sent = sent.get(name, 0)
+            rows.append({'department': name, 'people': n_people, 'sent': n_sent,
+                         'share': round(n_sent * 100 / n_people) if n_people else 0})
+        # Ranked by share, then by how many people that share is of -- a
+        # hundred-person department at 60% is a bigger thing than an
+        # eight-person one at 63% and ordering on the percentage alone keeps
+        # putting the small teams on top.
+        ranked = sorted([r for r in rows if r['people'] >= PULSE_MIN_DEPT],
+                        key=lambda r: (-r['share'], -r['people'], r['department']))
+        for i, r in enumerate(ranked, 1):
+            r['rank'] = i
+
+        eligible = sum(people.values())
+        total_sent = (Nomination.objects.filter(month=month)
+                      .values('nominator_id').distinct().count())
+        today = (Nomination.objects.filter(
+            month=month, created_at__gte=ist_day_start(timezone.localdate()))
+            .values('nominator_id').distinct().count())
+        cached = {
+            'eligible': eligible, 'sent': total_sent,
+            'share': round(total_sent * 100 / eligible) if eligible else 0,
+            'today': today,
+            'top': [{k: r[k] for k in ('department', 'people', 'sent', 'share', 'rank')}
+                    for r in ranked[:PULSE_TOP]],
+            'departments': len(ranked),
+            'minDept': PULSE_MIN_DEPT,
+            '_ranked': {r['department']: r for r in ranked},
+        }
+        cache.set(f'nom_pulse_{month}', cached, PULSE_CACHE_SECONDS)
+
+    out = {k: v for k, v in cached.items() if not k.startswith('_')}
+    # The reader's own department, which is the part that makes any of this
+    # personal -- and it is sent whether or not it reached the top five,
+    # because "you are 7th, two behind Quality" is the sentence that gets
+    # somebody to nudge their team.
+    mine = _dept_name(user.department)
+    row = cached['_ranked'].get(mine)
+    out['mine'] = ({**row, 'ranked': True} if row else
+                   {'department': mine, 'ranked': False})
+    return out
+
+
 def _form(user):
     month = current_round()
     mine = (Nomination.objects.filter(month=month, nominator=user)
@@ -283,6 +410,9 @@ def _form(user):
         'canManage': bool(user.is_superadmin),
         'cycle': _cycle_block(month),
         'me': _person(user),
+        # How the round is going, for everybody. Aggregates only -- see
+        # pulse() for what may and may not be in here.
+        'pulse': pulse(month, user),
     }
 
 
@@ -365,6 +495,8 @@ class MyNominationsView(SessionRequiredAPIView):
                 Nomination(month=month, nominator=user, nominee=people[pid], values=values,
                            reason=reason, **snapshot(people[pid], user))
                 for pid, values, reason in picks])
+        # Before _form, so the band this answer carries already counts them.
+        pulse_changed(month)
         return Response(_form(user))
 
 
@@ -947,6 +1079,7 @@ class ClearPersonView(SessionRequiredAPIView):
             awards.delete()
             rez.delete()
             rows.delete()
+        pulse_changed(month)
         log_activity(actor, 'deleted', obj=person, request=request,
                      summary=f'Cleared {person.name}\'s round for {period_label(month) or month}: '
                              f'{n} nominations and {n_rez} resolutions, so they can take part again')
@@ -1074,6 +1207,7 @@ class ResetCycleView(SessionRequiredAPIView):
             awards.delete()     # they are about the resolutions below
             rez.delete()
             rows.delete()
+        pulse_changed(month)
         log_activity(actor, 'deleted', object_type='cycle', request=request,
                      summary=f'RESET {period_label(month) or month}: deleted {n} nominations sent by '
                              f'{people} colleagues, {n_rez} resolutions and {n_awards} awards')
