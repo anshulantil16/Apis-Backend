@@ -1842,6 +1842,49 @@ codes and four hundred people the portal has never seen, so a list would
 quietly drop whoever HR codes differently next, and everybody must land in
 exactly one Star.
 
+### The pulse -- the one thing published WITHOUT the grant
+
+`pulse(month, user)` rides on `_form`, so every employee sees how the round is
+going on the page they nominate from (asked for on 30-12-2026, "so that it
+inspire EMP to fill ... everyone fill it early"). It is the only participation
+this app shows outside `NOMINATIONS_RESULTS`, so what it may carry is short:
+
+- company `eligible` / `sent` / `share`, and `today` for momentum;
+- the top five departments by share, each with its own counts;
+- the reader's own department, in or out of that five.
+
+**No names, no picks, no reasons, no resolutions, and no list of who has not
+sent.** That last is the one somebody will reach for next and it is a public
+list of colleagues to chase.
+
+**`PULSE_MIN_DEPT` (5) is the privacy rule, not a tidiness rule.** A department
+of one reading "1 of 1" says that named person nominated; two at 50% narrows it
+to a pair. Under the floor a department is counted into the company total and
+ranked nowhere -- **including the reader's own.** The tempting exception there
+is "they know their own team", and it leaks: in a team of three, "1 of 3" where
+you are the 1 tells you about the other two. `mine.ranked` is false and carries
+a name and nothing else; the page prints the reason in plain words.
+
+**There is deliberately no bottom five.** Ranking the leaders is an invitation;
+naming the stragglers is something done to people, was not asked for, and a
+department at the foot is usually one whose people are on a plant floor rather
+than at a desk.
+
+Two more things that are load-bearing:
+
+- **It is three aggregate `GROUP BY`s, never `participation()`.** This runs on
+  every page load for every employee; `participation()` walks all ~700
+  directory rows and every nomination to build what one admin screen needs.
+  The department of somebody who sent comes from `nominator_department`, the
+  **snapshot**, for the same reason the results read it -- a transfer must not
+  move a nomination between departments after the fact.
+- **The 60-second cache is dropped by `pulse_changed(month)`** on every write
+  and delete (`PUT me/`, `cycles/clear/`, `cycles/reset/`), called before
+  `_form` builds the answer. Without it the band is stale at the two moments it
+  matters: the instant somebody sends -- when seeing their own send move the
+  figure is most of why it is on the page -- and just after a reset, when it
+  would go on counting rows that no longer exist.
+
 ### What an announced round publishes, and what it does not
 
 `with_by` is the one switch and three things ride on it, for one reason:
