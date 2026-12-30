@@ -1870,6 +1870,27 @@ naming the stragglers is something done to people, was not asked for, and a
 department at the foot is usually one whose people are on a plant floor rather
 than at a desk.
 
+It also carries **which values the company is mentioning** (asked for on
+30-12-2026), and two things about that are not presentation choices:
+
+- **The denominator is nominations, and the shares do NOT add up to 100.**
+  Every card ticks up to `MAX_VALUES`, so a value's share is "this share of
+  nominations mentioned it". The page draws bars and must never draw a pie or
+  a stacked bar: the parts are not parts of one whole and either would state
+  something false. Label it "of nominations" -- a bare "42%" reads as 42% of
+  people.
+- **`PULSE_MIN_VOICES` (5) gates it, counted in PEOPLE not rows.** A round
+  with one sender showing "Integrity 100%" is that person's own ticks read
+  back out, and one enthusiast sending eight nominations is still one
+  opinion. Under the floor the list is **empty, never partial** -- a board
+  missing three values reads as those values having no mentions.
+
+It is tallied in Python over one `values_list`, never in SQL: `values` is a
+JSON array and every way of asking a database what is inside one is
+vendor-specific, which the portable-ORM rule above forbids -- it would pass on
+SQLite here and behave differently on the MySQL both servers run. A round is
+at most ~5,600 short lists and the whole block is cached.
+
 Two more things that are load-bearing:
 
 - **It is three aggregate `GROUP BY`s, never `participation()`.** This runs on

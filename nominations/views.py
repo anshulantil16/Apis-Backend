@@ -285,6 +285,12 @@ def _may_read_results(user, month):
 PULSE_MIN_DEPT = 5
 PULSE_TOP = 5
 PULSE_CACHE_SECONDS = 60
+# How many people must have sent before the value shares are published at all.
+# A round with one sender showing "Integrity 100%" is that person's own ticks
+# read back out; the dilution is what makes the figure about the company
+# rather than about somebody. Counted in PEOPLE, not rows -- one enthusiast
+# sending eight nominations is still one opinion.
+PULSE_MIN_VOICES = 5
 
 
 def pulse_changed(month):
@@ -355,6 +361,38 @@ def pulse(month, user):
         eligible = sum(people.values())
         total_sent = (Nomination.objects.filter(month=month)
                       .values('nominator_id').distinct().count())
+
+        # Which values the company is actually mentioning. Tallied in Python
+        # over one `values_list`, never in SQL: `Nomination.values` is a JSON
+        # array and every way of asking a database what is inside one is
+        # vendor-specific, which is the portable-ORM rule in CLAUDE.md -- it
+        # would pass on SQLite here and behave differently on the MySQL both
+        # servers run. A round is at most ~5,600 short lists and this is
+        # cached, so the loop is cheaper than the portability risk.
+        #
+        # **The denominator is nominations, not people, and these shares do
+        # NOT add up to 100.** Up to MAX_VALUES values are ticked on every
+        # card, so a value's share is "this share of nominations mentioned
+        # it". That is why the page draws bars and never a pie -- the parts
+        # are not parts of one whole and a pie would state a falsehood about
+        # them. Say "of nominations" wherever the figure is labelled.
+        ticks = {k: 0 for k in VALUE_KEYS}
+        n_rows = 0
+        for picked in Nomination.objects.filter(month=month).values_list('values', flat=True):
+            n_rows += 1
+            for k in set(picked or ()):
+                if k in ticks:
+                    ticks[k] += 1
+        enough = total_sent >= PULSE_MIN_VOICES
+        value_rows = []
+        if enough and n_rows:
+            for v in VALUES:
+                value_rows.append({'key': v['key'], 'name': v['name'], 'letter': v['letter'],
+                                   'picks': ticks[v['key']],
+                                   'share': round(ticks[v['key']] * 100 / n_rows)})
+            value_rows.sort(key=lambda r: (-r['picks'], r['name']))
+            for i, r in enumerate(value_rows, 1):
+                r['rank'] = i
         today = (Nomination.objects.filter(
             month=month, created_at__gte=ist_day_start(timezone.localdate()))
             .values('nominator_id').distinct().count())
@@ -366,6 +404,12 @@ def pulse(month, user):
                     for r in ranked[:PULSE_TOP]],
             'departments': len(ranked),
             'minDept': PULSE_MIN_DEPT,
+            # All eight or none: a partial board would read as the missing
+            # values having no mentions, when the truth is nobody has sent
+            # enough yet. `nominations` is the denominator the shares are of.
+            'values': value_rows,
+            'nominations': n_rows,
+            'minVoices': PULSE_MIN_VOICES,
             '_ranked': {r['department']: r for r in ranked},
         }
         cache.set(f'nom_pulse_{month}', cached, PULSE_CACHE_SECONDS)
