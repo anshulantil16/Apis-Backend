@@ -11,7 +11,7 @@ from django.test import TestCase
 from accounts.models import PortalSession, PortalUser
 
 from .models import Nomination
-from .views import PULSE_MIN_DEPT, this_month
+from .views import PULSE_MIN_DEPT, PULSE_MIN_VOICES, this_month
 
 BASE = '/api/nominations'
 
@@ -229,4 +229,117 @@ class PulseFreshnessTests(TestCase):
         self.client.post(f'{BASE}/cycles/clear/', {'month': self.month, 'personId': self.me.id},
                          content_type='application/json', **self.auth(self.boss))
         self.assertEqual(self.client.get(f'{BASE}/me/', **self.auth(self.me)).json()['pulse']['sent'], 0)
+
+
+class PulseValueShareTests(TestCase):
+    """Which values the company is mentioning -- published to everybody.
+
+    The two things worth pinning are the floor (a round with one sender would
+    be reading that person's own ticks back out) and the denominator: the
+    shares are of NOMINATIONS and do not add up to 100, because every card
+    ticks up to MAX_VALUES.
+    """
+
+    def setUp(self):
+        cache.clear()
+        self.month = this_month()
+        self.folk = [PortalUser.objects.create(employee_code=f'V{i}', email=f'v{i}@x.com',
+                                               name=f'Voice {i}', department='Filling')
+                     for i in range(PULSE_MIN_VOICES + 4)]
+        self.me = self.folk[0]
+
+    def tearDown(self):
+        cache.clear()
+
+    def auth(self, u):
+        return {'HTTP_AUTHORIZATION': f'Bearer {PortalSession.start(u)}'}
+
+    def row(self, who, nominee, values):
+        Nomination.objects.create(month=self.month, nominator=who, nominee=nominee,
+                                  values=list(values), nominator_department=who.department or '',
+                                  nominator_name=who.name, nominee_name=nominee.name)
+        cache.clear()
+
+    def pulse(self, user=None):
+        return self.client.get(f'{BASE}/me/', **self.auth(user or self.me)).json()['pulse']
+
+    def senders(self, n, values=('unity',)):
+        """n different people each sending one nomination."""
+        for i in range(n):
+            self.row(self.folk[i], self.folk[-1], values)
+
+    # ── the floor ─────────────────────────────────────────────────────────
+
+    def test_nothing_is_published_until_enough_people_have_sent(self):
+        self.senders(PULSE_MIN_VOICES - 1)
+        self.assertEqual(self.pulse()['values'], [])
+
+    def test_one_enthusiast_sending_many_is_still_one_voice(self):
+        """Counted in PEOPLE, not rows -- eight nominations is one opinion."""
+        for i in range(8):
+            self.row(self.me, self.folk[i + 1], ['unity'])
+        self.assertEqual(self.pulse()['nominations'], 8)
+        self.assertEqual(self.pulse()['values'], [])
+
+    def test_it_appears_once_the_floor_is_reached(self):
+        self.senders(PULSE_MIN_VOICES)
+        self.assertEqual(len(self.pulse()['values']), 8)
+
+    def test_it_is_all_eight_or_none_never_a_partial_board(self):
+        """A missing value would read as having no mentions."""
+        self.senders(PULSE_MIN_VOICES)
+        vals = self.pulse()['values']
+        self.assertEqual(len(vals), 8)
+        self.assertEqual(sum(1 for v in vals if v['share'] == 0), 7)
+
+    # ── the denominator ───────────────────────────────────────────────────
+
+    def test_the_share_is_of_nominations_not_of_people(self):
+        self.senders(PULSE_MIN_VOICES, values=('unity',))
+        p = self.pulse()
+        self.assertEqual(p['nominations'], PULSE_MIN_VOICES)
+        unity = [v for v in p['values'] if v['key'] == 'unity'][0]
+        self.assertEqual(unity['picks'], PULSE_MIN_VOICES)
+        self.assertEqual(unity['share'], 100)
+
+    def test_the_shares_are_allowed_to_exceed_a_hundred_together(self):
+        """Every card ticks up to MAX_VALUES, so these are not parts of one
+        whole -- which is why the page draws bars and never a pie."""
+        self.senders(PULSE_MIN_VOICES, values=('unity', 'passion', 'integrity'))
+        total = sum(v['share'] for v in self.pulse()['values'])
+        self.assertEqual(total, 300)
+
+    def test_a_value_ticked_twice_on_one_card_counts_once(self):
+        self.senders(PULSE_MIN_VOICES - 1)
+        self.row(self.folk[PULSE_MIN_VOICES - 1], self.folk[-1], ['unity', 'unity'])
+        unity = [v for v in self.pulse()['values'] if v['key'] == 'unity'][0]
+        self.assertEqual(unity['picks'], PULSE_MIN_VOICES)
+
+    def test_an_unknown_value_key_is_ignored_not_listed(self):
+        self.senders(PULSE_MIN_VOICES - 1)
+        self.row(self.folk[PULSE_MIN_VOICES - 1], self.folk[-1], ['unity', 'not-a-value'])
+        keys = [v['key'] for v in self.pulse()['values']]
+        self.assertEqual(len(keys), 8)
+        self.assertNotIn('not-a-value', keys)
+
+    # ── the order ─────────────────────────────────────────────────────────
+
+    def test_the_most_mentioned_is_first_and_carries_rank_one(self):
+        self.senders(PULSE_MIN_VOICES, values=('passion',))
+        self.row(self.folk[0], self.folk[-2], ['unity'])
+        vals = self.pulse()['values']
+        self.assertEqual(vals[0]['key'], 'passion')
+        self.assertEqual(vals[0]['rank'], 1)
+        self.assertEqual([v['rank'] for v in vals], list(range(1, 9)))
+
+    def test_everybody_sees_it_without_the_results_grant(self):
+        self.assertNotIn('nominations-results', self.me.app_access or [])
+        self.senders(PULSE_MIN_VOICES)
+        self.assertEqual(len(self.pulse()['values']), 8)
+
+    def test_it_names_no_person(self):
+        self.senders(PULSE_MIN_VOICES)
+        blob = str(self.pulse()['values'])
+        for u in self.folk:
+            self.assertNotIn(u.name, blob)
 
