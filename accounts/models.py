@@ -683,3 +683,45 @@ class Wish(models.Model):
 
     def __str__(self):
         return f'{self.sender_name} -> {self.recipient_id} ({self.occasion} {self.occasion_date})'
+
+
+class BroadcastMailLog(models.Model):
+    """One row per person per company-wide mail, written as it is sent.
+
+    A broadcast to the whole directory is ~700 SMTP conversations, each
+    carrying an attachment, over a Gmail account with a daily limit. It will
+    be interrupted -- a dropped connection, a limit reached, somebody
+    pressing Ctrl-C -- so the only safe way to run it is to be able to run it
+    again. This table is what makes that safe: `campaign` plus the address is
+    unique, a send is skipped where an `ok` row already exists, and a second
+    run therefore picks up exactly the people the first one did not reach.
+
+    It is deliberately not a counter on a config row. Which addresses bounced
+    and why is the question somebody asks the morning after, and a count
+    cannot answer it.
+    """
+
+    # The mail this row belongs to -- 'new-year-2027'. Not a date: the same
+    # campaign can be resumed across midnight, and next year's greeting is a
+    # new key rather than a second interpretation of the same one.
+    campaign      = models.CharField(max_length=60, db_index=True)
+    address       = models.EmailField()
+    # Snapshotted for the same reason the nominations snapshot their people:
+    # this is a record of what was sent and to whom, read weeks later, and
+    # the directory row can change or go away.
+    employee_code = models.CharField(max_length=50, blank=True)
+    name          = models.CharField(max_length=200, blank=True)
+
+    ok      = models.BooleanField(default=False)
+    error   = models.CharField(max_length=300, blank=True)
+    sent_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-sent_at']
+        constraints = [
+            models.UniqueConstraint(fields=['campaign', 'address'],
+                                    name='one_broadcast_mail_per_person'),
+        ]
+
+    def __str__(self):
+        return f'{self.campaign} -> {self.address} ({"ok" if self.ok else self.error})'
