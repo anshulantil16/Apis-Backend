@@ -53,12 +53,19 @@ SUBJECT = 'A New Year message from our Managing Director'
 # ── Who it goes to ───────────────────────────────────────────────────────────
 
 def recipients():
-    """Active employees who have an address, newest code first is not needed -
-    ordered by code so a resumed run walks the directory the same way twice.
+    """Active HRMS employees who have an address, ordered by employee code so
+    that a resumed run walks the directory the same way twice.
+
+    "Active" needs no interpretation here: `PortalUser` is active-only at
+    source -- `sync_employees` asks HRMS with `EmpStatus: live`, and anybody
+    who leaves stops arriving and is marked `is_active=False`. So this filter
+    is exactly the people HRMS says work here today. **It is only as fresh as
+    the last sync**, which is why a broadcast is worth running `sync_hrms`
+    in front of: a joiner who is not in the directory yet gets no greeting.
 
     People HRMS holds no address for are not here and cannot be: there is
-    nowhere to send to. `people_without_email` counts them, and the command
-    prints that count rather than letting the shortfall pass unremarked.
+    nowhere to send to. The command prints that count rather than letting the
+    shortfall pass unremarked.
     """
     from .models import PortalUser
     return (PortalUser.objects

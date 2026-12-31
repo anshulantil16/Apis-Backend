@@ -1004,6 +1004,11 @@ from a browser.
 - **`--only` is the proof-read path** and writes no log rows, so trying the
   letter on yourself neither skips you nor marks you done for the real run.
   `--dry-run` sends nothing at all.
+- **The recipients are active HRMS employees and nothing else.** `PortalUser`
+  is active-only at source (`EmpStatus: live`) and leavers are marked
+  `is_active=False`, so `recipients()` needs no interpretation — but it is only
+  as fresh as the last sync, so **run `sync_hrms` before a broadcast** or a
+  recent joiner gets no greeting.
 - The ~50 active employees HRMS holds no address for **cannot** be mailed and
   the command prints the count rather than letting the shortfall pass. The fix
   is an address in HRMS, not anything here.
@@ -1012,6 +1017,10 @@ from a browser.
   company's other letters arrive from.
 - **A new greeting is a new `--campaign` key**, never a reinterpretation of an
   old one. `new-year-2027` is the first.
+- **On QA, `--dry-run` or `--only` and nothing else.** QA shares the directory
+  and the mail account, so a full run there mails the real company a second
+  time. Same rule, and the same reason, as the FSSAI and PO reminder crons
+  below: it is scheduled on the portal and nowhere else.
 
 ## Never ask the database what day it is — MySQL here has no timezone tables
 
