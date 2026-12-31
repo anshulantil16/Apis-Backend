@@ -970,6 +970,79 @@ Known gap: the 45 employees with no email address cannot sign in, so a wish
 sent to one of them is recorded and never read. The button is still offered,
 because they are on the card and the sender's intent is real.
 
+## Company-wide mails (`accounts/broadcast.py`) — resumable, or not safe to run
+
+The New Year greeting is the first of these: one personally addressed mail to
+every active employee with an address, sent by `manage.py
+send_new_year_wishes`. **There is no endpoint and no screen, deliberately** — a
+mail to the whole company is not something anybody should be able to set off
+from a browser.
+
+- **It is resumable because it will be interrupted.** ~700 SMTP conversations
+  each carrying a video attachment, over one Gmail account with a daily limit,
+  is a job that stops part way. `BroadcastMailLog` is one row per person per
+  campaign, unique on `(campaign, address)`, and the send skips anybody with an
+  `ok` row — so running the command again reaches exactly the people the first
+  run did not, and **nobody is mailed twice**. A failed row is retried; the way
+  to force a retry by hand is to delete the row.
+- **Why a table and not a counter:** which addresses bounced and why is the
+  question somebody asks the morning after, and a count cannot answer it.
+  Django admin lists it, read-only, for the same reason.
+- **`read_attachment()` refuses an oversized video before the first mail.**
+  Gmail rejects a message over 25 MB and base64 adds about 37%, so the file has
+  to be under `MAX_ATTACHMENT_BYTES` (18 MB). Checked once, up front, because
+  an oversized attachment is not a slow run — it is seven hundred identical
+  failures. Over the limit the answer is `--video-url`, not a bigger cap.
+- **SMTP is reopened every `RECONNECT_EVERY` (25) mails** and there is a
+  one-second gap between sends. One connection carrying several hundred
+  multi-megabyte messages gets dropped by the server, and a dropped connection
+  fails every remaining recipient rather than one.
+- **`salutation()` title-cases a shouted name and leaves a cased one alone.**
+  HRMS stores most names in capitals, and "Dear PRAVEEN SHARMA" is not how
+  anybody addresses a colleague — but `title()` damages "McLeod" and "K.V.
+  Rao", so it is applied only where there is no lower-case letter at all.
+- **`--only` is the proof-read path** and writes no log rows, so trying the
+  letter on yourself neither skips you nor marks you done for the real run.
+  `--dry-run` sends nothing at all.
+- **The recipients are active HRMS employees and nothing else.** `PortalUser`
+  is active-only at source (`EmpStatus: live`) and leavers are marked
+  `is_active=False`, so `recipients()` needs no interpretation — but it is only
+  as fresh as the last sync, so **run `sync_hrms` before a broadcast** or a
+  recent joiner gets no greeting.
+- The ~50 active employees HRMS holds no address for **cannot** be mailed and
+  the command prints the count rather than letting the shortfall pass. The fix
+  is an address in HRMS, not anything here.
+- Sender is the HR letters account (`OFFER_LETTER_EMAIL_HOST_USER`), because
+  this is a letter from People & Culture and should arrive from the address the
+  company's other letters arrive from.
+- **Most of the company is not on a company address** — roughly a quarter are
+  `@apisindia.com` and the rest are the personal ones HRMS holds. `--domain
+  official|personal|all` sends the two separately, because whether a company
+  greeting belongs in somebody's private inbox is a P&C decision, not one this
+  command makes for everybody. Two narrowed runs together still reach each
+  person exactly once: resumability is per person, not per run.
+- **`--skip` / `--skip-file` is the manual half.** Anybody being written to by
+  hand is named, by employee code or address, and held back **without a log
+  row** — a hand-sent mail must not be indistinguishable from an automated
+  one. `--export <file.csv>` writes the list to work from, salutation already
+  resolved. The directory carries accounts as well as people: the first QA dry
+  run would have sent `A001` a letter beginning "Dear Admin".
+- **`--extra-file` greets joiners HRMS has not caught up with** (52 of them in
+  December 2026) from a `.xlsx`/`.csv` of Code / Name / Personal E Mail.
+  `ExtraPerson` stands in for a `PortalUser` for the three fields a send
+  touches, so those rows use the same send, log and resumability — no second
+  code path. **They are never written into the directory**: that is HRMS's to
+  fill, and rows invented from a spreadsheet would appear in every
+  people-picker and headcount in the portal. The sheet is read *before* the
+  first mail so a bad header stops the run; a row with no address is reported
+  by line number and never guessed at.
+- **A new greeting is a new `--campaign` key**, never a reinterpretation of an
+  old one. `new-year-2027` is the first.
+- **On QA, `--dry-run` or `--only` and nothing else.** QA shares the directory
+  and the mail account, so a full run there mails the real company a second
+  time. Same rule, and the same reason, as the FSSAI and PO reminder crons
+  below: it is scheduled on the portal and nowhere else.
+
 ## Never ask the database what day it is — MySQL here has no timezone tables
 
 `CONVERT_TZ` returns **NULL** on both MySQL installs. Verified on the live
