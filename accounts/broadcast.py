@@ -361,8 +361,8 @@ def _video_line(attached_name='', video_url=''):
         return (f'The video message from our Managing Director is attached to this mail '
                 f'as <strong>{attached_name}</strong>.')
     if video_url:
-        return (f'You can watch the video message here: '
-                f'<a href="{video_url}" style="color:#0B6670;">{video_url}</a>')
+        return (f'You can watch the video message from our Managing Director '
+                f'here: <a href="{video_url}" style="color:#0B6670;">{video_url}</a>')
     return 'We invite you to watch the video message below.'
 
 
