@@ -19,6 +19,8 @@ import os
 import secrets
 from datetime import timedelta
 
+from django.conf import settings
+from django.core.files.storage import FileSystemStorage
 from django.db import models
 from django.utils import timezone
 
@@ -731,6 +733,25 @@ class BroadcastMailLog(models.Model):
         return f'{self.campaign} -> {self.address} ({"ok" if self.ok else self.error})'
 
 
+class _BroadcastStorage(FileSystemStorage):
+    """FileSystemStorage that asks for its directory every time it is used.
+
+    The base class caches `location` as a `cached_property` from whatever
+    was passed to `__init__`, which for a model field means "the value the
+    setting had at import time". Overriding both as plain properties is
+    what lets a test redirect the uploads somewhere disposable.
+    """
+
+    @property
+    def base_location(self):
+        return (getattr(settings, 'BROADCAST_FILES_DIR', None)
+                or os.path.join(settings.BASE_DIR, 'broadcast_files'))
+
+    @property
+    def location(self):
+        return os.path.abspath(self.base_location)
+
+
 def _broadcast_storage():
     """Where an uploaded video and joiners sheet are kept.
 
@@ -738,11 +759,20 @@ def _broadcast_storage():
     origin, and this directory holds an uploaded spreadsheet of colleagues'
     personal addresses. The same reasoning as `pms/erp_download.py`, which
     keeps the ERP customer sheet out of `media/` for its phone numbers and
-    GST ids.
+    GST ids. `broadcast_files/` is gitignored for the same reason.
+
+    `BROADCAST_FILES_DIR` redirects it, which the tests set to a temporary
+    directory. Without that they upload into the real folder and leave a
+    video and four spreadsheets behind on the developer's machine -- which
+    is exactly what happened the first time, and they were nearly committed.
+
+    **The directory is resolved per operation, not here.** Django calls a
+    `storage=` callable once, while the model class is being built, so a
+    plain `FileSystemStorage(location=...)` reads the setting at import and
+    `override_settings` in a test can never move it -- the first attempt did
+    exactly that and went on writing into the real folder.
     """
-    from django.conf import settings
-    from django.core.files.storage import FileSystemStorage
-    return FileSystemStorage(location=os.path.join(settings.BASE_DIR, 'broadcast_files'))
+    return _BroadcastStorage()
 
 
 class BroadcastCampaign(models.Model):

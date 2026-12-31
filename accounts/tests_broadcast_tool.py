@@ -33,7 +33,8 @@ def a_video(name='clip.mp4', size=1024):
 
 
 @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
-                   EMAIL_DEV_ONLY=True, BROADCAST_SEND_INLINE=True)
+                   EMAIL_DEV_ONLY=True, BROADCAST_SEND_INLINE=True,
+                   BROADCAST_FILES_DIR=FILES)
 class CompanyMailerTests(TestCase):
 
     @classmethod
@@ -95,7 +96,6 @@ class CompanyMailerTests(TestCase):
 
     # ── uploads ─────────────────────────────────────────────────────────────
 
-    @override_settings(MEDIA_ROOT=FILES)
     def test_a_video_is_uploaded_and_then_named_in_the_letter(self):
         r = self.client.post('/api/broadcast/video/file/', {'file': a_video()},
                              **self.auth(self.gtok))
