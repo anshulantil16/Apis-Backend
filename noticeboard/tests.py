@@ -43,25 +43,36 @@ class TheHolidayCircular(Base):
     """The signed circular is the source of truth; the table is a copy of it."""
 
     def test_the_whole_circular_survived_the_move(self):
-        self.assertEqual(HolidayZone.objects.count(), 10)
-        self.assertEqual(Holiday.objects.count(), 130)
+        """Two signed circulars are filed now: 2026 (migration 0002) and 2027
+        (0011). Every zone takes thirteen days a year, which is the figure the
+        circular totals itself -- head office is the one exception, because it
+        was not a column of its own until 2027."""
+        self.assertEqual(HolidayZone.objects.count(), 11)
         for zone in HolidayZone.objects.all():
-            self.assertEqual(zone.holidays.count(), 13, f'{zone.key} lost days')
+            self.assertEqual(zone.holidays.filter(date__year=2027).count(), 13,
+                             f'{zone.key} lost 2027 days')
+            if zone.key != 'ho':
+                self.assertEqual(zone.holidays.filter(date__year=2026).count(), 13,
+                                 f'{zone.key} lost 2026 days')
+        self.assertEqual(Holiday.objects.filter(date__year=2026).count(), 130)
+        self.assertEqual(Holiday.objects.filter(date__year=2027).count(), 143)
 
     def test_the_zones_keep_the_order_the_circular_lists_them_in(self):
         keys = list(HolidayZone.objects.values_list('key', flat=True))
-        self.assertEqual(keys[0], 'north')
+        self.assertEqual(keys[0], 'ho')
         self.assertEqual(keys[1], 'uttarakhand')
+        self.assertEqual(keys[2], 'north')
 
     def test_the_dashboard_gets_the_shape_its_zone_picker_expects(self):
         d = self.client.get('/api/noticeboard/holidays/', **self.auth(self.staff_token)).json()
-        self.assertEqual(len(d), 10)
+        self.assertEqual(len(d), 11)
         self.assertEqual(set(d[0]), {'id', 'label', 'holidays'})
         self.assertEqual(set(d[0]['holidays'][0]), {'id', 'date', 'name', 'type'})
 
     def test_only_an_administrator_changes_the_holiday_list(self):
         zone = HolidayZone.objects.first()
-        # A day the circular does not already list — Christmas is in there.
+        before = Holiday.objects.count()
+        # A day neither circular already lists — Christmas is in both.
         payload = {'zone': zone.key, 'date': '2026-04-14', 'name': 'Ambedkar Jayanti',
                    'type': 'National'}
 
@@ -70,12 +81,12 @@ class TheHolidayCircular(Base):
         self.assertEqual(self.client.post('/api/noticeboard/holidays/', payload,
                                           content_type='application/json',
                                           **self.auth(self.staff_token)).status_code, 403)
-        self.assertEqual(Holiday.objects.count(), 130)
+        self.assertEqual(Holiday.objects.count(), before)
 
         r = self.client.post('/api/noticeboard/holidays/', payload,
                              content_type='application/json', **self.auth(self.admin_token))
         self.assertEqual(r.status_code, 201)
-        self.assertEqual(Holiday.objects.count(), 131)
+        self.assertEqual(Holiday.objects.count(), before + 1)
 
     def test_the_same_day_cannot_be_listed_twice_in_a_zone(self):
         """Pasting a list in twice is the normal way duplicates arrive."""
