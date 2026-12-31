@@ -73,13 +73,17 @@ class Command(BaseCommand):
         parser.add_argument('--skip-file', default='',
                             help='A file of addresses or codes to leave out, one per line. '
                                  'Easier to keep than a long --skip.')
+        parser.add_argument('--extra-file', default='',
+                            help='A .xlsx or .csv of people HRMS does not have yet '
+                                 '(new joiners), with Code, Name and Personal E Mail '
+                                 'columns. They are mailed alongside the directory.')
         parser.add_argument('--export', default='',
                             help='Write the recipient list to this .csv and send nothing '
                                  '- what somebody mailing the rest by hand works from.')
 
     def handle(self, *args, video='', video_url='', campaign='', dry_run=False,
                only='', limit=0, sleep=broadcast.DEFAULT_SLEEP, domain='all',
-               skip='', skip_file='', export='', **opts):
+               skip='', skip_file='', export='', extra_file='', **opts):
         attachment = None
         if video:
             try:
@@ -122,8 +126,28 @@ class Command(BaseCommand):
                 raise CommandError(f'No such file: {path}')
             skips |= broadcast.parse_skips(path.read_text(encoding='utf-8'))
 
+        # New joiners HRMS does not have yet. Read before anything is sent, so
+        # a sheet with a bad header stops the run rather than being discovered
+        # after 689 directory mails have already gone.
+        extras = []
+        if extra_file:
+            try:
+                extras, problems = broadcast.read_people_file(extra_file)
+            except ValueError as e:
+                raise CommandError(str(e))
+            extras = broadcast.not_in_directory(extras)
+            self.stdout.write(f'{len(extras)} joiners from {Path(extra_file).name} '
+                              f'who are not in the directory yet.')
+            for p in problems:
+                self.stderr.write(self.style.WARNING(f'  sheet: {p}'))
+            if problems:
+                self.stderr.write(self.style.WARNING(
+                    f'  {len(problems)} row(s) above were not read and nobody there '
+                    f'will be mailed. Fix the sheet and run again - the people who '
+                    f'did go out are not sent twice.'))
+
         done = broadcast.already_sent(campaign)
-        everyone = list(broadcast.recipients())
+        everyone = list(broadcast.recipients()) + extras
         official = sum(1 for p in everyone if broadcast.is_official(p.email))
 
         pending = [p for p in everyone if (p.email or '').lower() not in done]
@@ -137,7 +161,7 @@ class Command(BaseCommand):
                       .filter(Q(email__isnull=True) | Q(email='')).count())
 
         self.stdout.write(
-            f'{len(everyone)} active employees have an address '
+            f'{len(everyone)} people to greet '
             f'({official} on @{broadcast.OFFICIAL_DOMAIN}, '
             f'{len(everyone) - official} personal); {len(done)} already '
             f'mailed for "{campaign}"; {len(pending)} to go.')

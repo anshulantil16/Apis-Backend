@@ -236,6 +236,99 @@ class OfficialAndManualTests(TestCase):
         self.assertIn('Praveen Sharma', body)
         self.assertIn('personal', body)
 
+    # ── the joiners HRMS has not heard of yet ───────────────────────────────
+
+    def _sheet(self, d, body, name='joiners.csv'):
+        f = Path(d) / name
+        f.write_text(body, encoding='utf-8')
+        return f
+
+    def test_joiners_from_a_sheet_are_mailed_beside_the_directory(self):
+        with TemporaryDirectory() as d:
+            f = self._sheet(d, 'S no,Code,Name,Personal E Mail\n'
+                               '1,SL04681,SHAHRUKH SHAIKH,shahrukhshaikh@example.com\n'
+                               '2,SL04682,RISHABH RAMESH JAGTAP,rishabhjagtap0@example.com\n')
+            call_command('send_new_year_wishes', extra_file=str(f), sleep=0, stdout=None)
+        to = {m.to[0] for m in mail.outbox}
+        self.assertIn('shahrukhshaikh@example.com', to)
+        self.assertIn('rishabhjagtap0@example.com', to)
+        self.assertEqual(len(mail.outbox), 6)   # 4 directory + 2 joiners
+
+    def test_a_joiner_gets_the_same_personally_addressed_letter(self):
+        with TemporaryDirectory() as d:
+            f = self._sheet(d, 'S no,Code,Name,Personal E Mail\n'
+                               '1,SL04681,SHAHRUKH SHAIKH,shahrukhshaikh@example.com\n')
+            call_command('send_new_year_wishes', extra_file=str(f), sleep=0, stdout=None)
+        theirs = next(m for m in mail.outbox if m.to == ['shahrukhshaikh@example.com'])
+        self.assertIn('Dear Shahrukh Shaikh', theirs.body)
+
+    def test_a_joiner_the_directory_has_since_caught_up_with_is_not_mailed_twice(self):
+        with TemporaryDirectory() as d:
+            f = self._sheet(d, 'Code,Name,Personal E Mail\n'
+                               'SL0002,RAMESH KUMAR,ramesh.kumar@gmail.com\n')
+            call_command('send_new_year_wishes', extra_file=str(f), sleep=0, stdout=None)
+        sent_to = [m.to[0] for m in mail.outbox]
+        self.assertEqual(sent_to.count('ramesh.kumar@gmail.com'), 1)
+
+    def test_a_joiner_with_no_address_is_reported_not_guessed_at(self):
+        with TemporaryDirectory() as d:
+            f = self._sheet(d, 'Code,Name,Personal E Mail\n'
+                               'SL04681,SHAHRUKH SHAIKH,\n'
+                               'SL04682,RISHABH JAGTAP,rishabhjagtap0@example.com\n')
+            people, problems = broadcast.read_people_file(f)
+        self.assertEqual([p.email for p in people], ['rishabhjagtap0@example.com'])
+        self.assertEqual(len(problems), 1)
+        self.assertIn('SHAHRUKH SHAIKH', problems[0])
+
+    def test_the_same_address_twice_in_the_sheet_is_mailed_once(self):
+        with TemporaryDirectory() as d:
+            f = self._sheet(d, 'Code,Name,Personal E Mail\n'
+                               'SL04681,A ONE,dup@example.com\n'
+                               'SL04682,A TWO,dup@example.com\n')
+            people, problems = broadcast.read_people_file(f)
+        self.assertEqual(len(people), 1)
+        self.assertIn('twice', problems[0])
+
+    def test_the_header_is_found_under_a_title_row(self):
+        with TemporaryDirectory() as f_dir:
+            f = self._sheet(f_dir, 'New joiners December 2026,,,\n'
+                                   ',,,\n'
+                                   'S no,Code,Name,Personal E Mail\n'
+                                   '1,SL04681,SHAHRUKH SHAIKH,shahrukhshaikh@example.com\n')
+            people, problems = broadcast.read_people_file(f)
+        self.assertEqual(len(people), 1)
+        self.assertEqual(people[0].employee_code, 'SL04681')
+        self.assertEqual(problems, [])
+
+    def test_a_sheet_with_no_address_column_stops_the_run_before_anything_is_sent(self):
+        from django.core.management.base import CommandError
+        with TemporaryDirectory() as d:
+            f = self._sheet(d, 'Code,Name,Phone\nSL04681,SHAHRUKH,9999999999\n')
+            with self.assertRaises(CommandError):
+                call_command('send_new_year_wishes', extra_file=str(f), sleep=0, stdout=None)
+        self.assertEqual(mail.outbox, [])
+
+    def test_a_joiner_is_recorded_in_the_log_like_anybody_else(self):
+        with TemporaryDirectory() as d:
+            f = self._sheet(d, 'Code,Name,Personal E Mail\n'
+                               'SL04681,SHAHRUKH SHAIKH,shahrukhshaikh@example.com\n')
+            call_command('send_new_year_wishes', extra_file=str(f), sleep=0, stdout=None)
+            row = BroadcastMailLog.objects.get(address='shahrukhshaikh@example.com')
+            self.assertTrue(row.ok)
+            self.assertEqual(row.employee_code, 'SL04681')
+            # And a second run does not mail them again.
+            before = len(mail.outbox)
+            call_command('send_new_year_wishes', extra_file=str(f), sleep=0, stdout=None)
+        self.assertEqual(len(mail.outbox), before)
+
+    def test_a_joiner_can_be_held_back_for_a_manual_mail_too(self):
+        with TemporaryDirectory() as d:
+            f = self._sheet(d, 'Code,Name,Personal E Mail\n'
+                               'SL04681,SHAHRUKH SHAIKH,shahrukhshaikh@example.com\n')
+            call_command('send_new_year_wishes', extra_file=str(f), skip='SL04681',
+                         sleep=0, stdout=None)
+        self.assertNotIn('shahrukhshaikh@example.com', {m.to[0] for m in mail.outbox})
+
     def test_export_respects_the_same_narrowing_the_send_would(self):
         with TemporaryDirectory() as d:
             out = Path(d) / 'manual.csv'

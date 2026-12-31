@@ -144,6 +144,133 @@ def as_rows(people):
             for p in people]
 
 
+# ── People the directory has not heard of yet ────────────────────────────────
+
+class ExtraPerson:
+    """Somebody from an uploaded sheet rather than from HRMS.
+
+    New joiners are on the floor weeks before HRMS has them, so on the day of
+    a company-wide mail there is a list of people the directory cannot
+    produce. This stands in for a `PortalUser` for exactly the three things
+    the send touches -- the code, the name and the address -- so the sheet
+    rows and the directory rows go through the same send, the same log and the
+    same resumability with no second code path.
+
+    It is deliberately not written into `PortalUser`. The directory is HRMS's
+    to fill, and inventing rows in it from a spreadsheet would put people in
+    every people-picker and every headcount in the portal on the strength of
+    an attachment. They are mailed, recorded in the mail log, and nothing else.
+    """
+    department = ''
+    location = ''
+
+    def __init__(self, code, name, address):
+        self.employee_code = (code or '').strip()
+        self.name = (name or '').strip()
+        self.email = (address or '').strip()
+
+
+# What the joiners' sheet calls each column. Matched case- and
+# punctuation-insensitively, because "Personal E Mail", "Personal Email" and
+# "E-Mail" are the same column typed by three different people.
+_CODE_HEADS = {'code', 'empcode', 'employeecode', 'empno', 'employeeno'}
+_NAME_HEADS = {'name', 'employeename', 'empname', 'fullname'}
+_MAIL_HEADS = {'personalemail', 'email', 'emailid', 'personalemailid',
+               'mail', 'emailaddress', 'personalmail'}
+
+
+def _head_key(text):
+    return ''.join(c for c in str(text or '').lower() if c.isalnum())
+
+
+def _rows_from_file(path):
+    """Every row of the sheet as a list of cells. .xlsx or .csv."""
+    p = Path(path)
+    if not p.is_file():
+        raise ValueError(f'No such file: {p}')
+    if p.suffix.lower() in {'.csv', '.txt'}:
+        import csv
+        with p.open(newline='', encoding='utf-8-sig') as fh:
+            return [row for row in csv.reader(fh)]
+    if p.suffix.lower() not in {'.xlsx', '.xlsm'}:
+        raise ValueError(f'{p.name} is not a .xlsx or .csv.')
+    from openpyxl import load_workbook
+    wb = load_workbook(p, read_only=True, data_only=True)
+    try:
+        return [list(r) for r in wb[wb.sheetnames[0]].iter_rows(values_only=True)]
+    finally:
+        wb.close()
+
+
+def read_people_file(path):
+    """(people, problems) from an uploaded joiners' sheet.
+
+    Looks for a Code, a Name and an address column by header, anywhere in the
+    first few rows -- these sheets usually open with a title line or two
+    before the real header. A row with no address is a `problem`, reported by
+    its line number and never guessed at: there is nowhere to send to, and
+    silently dropping it is how one of the 52 is missed.
+    """
+    rows = _rows_from_file(path)
+    head_at = cols = None
+    for i, row in enumerate(rows[:10]):
+        keys = [_head_key(c) for c in row]
+        mail_col = next((j for j, k in enumerate(keys) if k in _MAIL_HEADS), None)
+        if mail_col is None:
+            continue
+        head_at = i
+        cols = {
+            'email': mail_col,
+            'code': next((j for j, k in enumerate(keys) if k in _CODE_HEADS), None),
+            'name': next((j for j, k in enumerate(keys) if k in _NAME_HEADS), None),
+        }
+        break
+    if cols is None:
+        raise ValueError(
+            'No address column found. The sheet needs a header row with a column '
+            'called "Personal E Mail" (or Email), beside Code and Name.')
+
+    def cell(row, which):
+        j = cols[which]
+        if j is None or j >= len(row):
+            return ''
+        return str(row[j]).strip() if row[j] is not None else ''
+
+    people, problems, seen = [], [], set()
+    for n, row in enumerate(rows[head_at + 1:], start=head_at + 2):
+        if not any(c not in (None, '') for c in row):
+            continue
+        address = cell(row, 'email')
+        name, code = cell(row, 'name'), cell(row, 'code')
+        if not address:
+            problems.append(f'row {n}: {name or code or "blank row"} has no address')
+            continue
+        if '@' not in address:
+            problems.append(f'row {n}: "{address}" is not an address')
+            continue
+        if address.lower() in seen:
+            problems.append(f'row {n}: {address} appears twice in the sheet')
+            continue
+        seen.add(address.lower())
+        people.append(ExtraPerson(code, name, address))
+    return people, problems
+
+
+def not_in_directory(people):
+    """Sheet rows for somebody the directory already has, dropped.
+
+    A joiner who has since arrived in HRMS is in both lists, and mailing both
+    copies would send that one person the greeting twice -- the log is keyed
+    on the address, so the second send would be skipped anyway, but only by
+    luck of ordering. Dropping them here makes the counts honest as well.
+    """
+    from .models import PortalUser
+    known = {a.lower() for a in PortalUser.objects.filter(is_active=True)
+             .exclude(email__isnull=True).exclude(email='')
+             .values_list('email', flat=True)}
+    return [p for p in people if (p.email or '').lower() not in known]
+
+
 def already_sent(campaign=CAMPAIGN):
     """The addresses this campaign has already reached, lower-cased."""
     from .models import BroadcastMailLog
