@@ -1015,6 +1015,27 @@ from a browser.
 - Sender is the HR letters account (`OFFER_LETTER_EMAIL_HOST_USER`), because
   this is a letter from People & Culture and should arrive from the address the
   company's other letters arrive from.
+- **Most of the company is not on a company address** — roughly a quarter are
+  `@apisindia.com` and the rest are the personal ones HRMS holds. `--domain
+  official|personal|all` sends the two separately, because whether a company
+  greeting belongs in somebody's private inbox is a P&C decision, not one this
+  command makes for everybody. Two narrowed runs together still reach each
+  person exactly once: resumability is per person, not per run.
+- **`--skip` / `--skip-file` is the manual half.** Anybody being written to by
+  hand is named, by employee code or address, and held back **without a log
+  row** — a hand-sent mail must not be indistinguishable from an automated
+  one. `--export <file.csv>` writes the list to work from, salutation already
+  resolved. The directory carries accounts as well as people: the first QA dry
+  run would have sent `A001` a letter beginning "Dear Admin".
+- **`--extra-file` greets joiners HRMS has not caught up with** (52 of them in
+  December 2026) from a `.xlsx`/`.csv` of Code / Name / Personal E Mail.
+  `ExtraPerson` stands in for a `PortalUser` for the three fields a send
+  touches, so those rows use the same send, log and resumability — no second
+  code path. **They are never written into the directory**: that is HRMS's to
+  fill, and rows invented from a spreadsheet would appear in every
+  people-picker and headcount in the portal. The sheet is read *before* the
+  first mail so a bad header stops the run; a row with no address is reported
+  by line number and never guessed at.
 - **A new greeting is a new `--campaign` key**, never a reinterpretation of an
   old one. `new-year-2027` is the first.
 - **On QA, `--dry-run` or `--only` and nothing else.** QA shares the directory
