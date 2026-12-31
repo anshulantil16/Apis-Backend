@@ -22,6 +22,8 @@ taken from the session, never from the request body, so this endpoint cannot
 be used to mail an arbitrary person; and it writes no log row, so trying the
 letter five times does not mark anybody done for the real run.
 """
+import time
+
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework.response import Response
@@ -195,6 +197,7 @@ class BroadcastTestView(SessionRequiredAPIView):
             attachment = broadcast_run.attachment_for(campaign)
         except ValueError as e:
             return Response({'error': str(e)}, status=400)
+        began = time.monotonic()
         conn = broadcast._connection()
         try:
             # campaign='test-send' and then deleted: a proof-read must never
@@ -209,7 +212,13 @@ class BroadcastTestView(SessionRequiredAPIView):
         BroadcastMailLog.objects.filter(campaign='test-send').delete()
         if not ok:
             return Response({'error': f'It did not send: {error}'}, status=502)
-        return Response({'ok': True, 'sentTo': user.email})
+        # How long one real mail took, so the screen can say what the whole
+        # run will cost instead of anybody estimating it. With a video
+        # attached this is the single most useful number on the page: the
+        # difference between a ten-minute run and an overnight one is
+        # measured here, once, before 700 people are committed to.
+        return Response({'ok': True, 'sentTo': user.email,
+                         'seconds': round(time.monotonic() - began, 1)})
 
 
 class BroadcastSendView(SessionRequiredAPIView):
