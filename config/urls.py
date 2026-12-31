@@ -61,6 +61,8 @@ urlpatterns = [
     path('api/manpower/',    include('manpower.urls')),
     path('api/nominations/', include('nominations.urls')),
     path('api/idcard/',      include('idcard.urls')),
+    # Company Mailer - one personally addressed mail to every employee.
+    path('api/broadcast/',   include('accounts.broadcast_urls')),
     # Before the catch-all below: see no_media.
     re_path(r'^media/(?P<path>policies/.*)$', no_media),
     # Chat attachments are read through chat.views.AttachmentView, which
