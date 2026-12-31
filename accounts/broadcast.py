@@ -75,6 +75,75 @@ def recipients():
             .order_by('employee_code'))
 
 
+# Most of the company is NOT on a company address. Measured on the live
+# directory: only about a quarter have an @apisindia.com one and the rest are
+# the personal addresses HRMS holds, which is why the portal identifies people
+# by address rather than by domain in the first place.
+OFFICIAL_DOMAIN = 'apisindia.com'
+
+
+def is_official(address):
+    """Whether an address is a company one. A plain suffix match, because that
+    is the only thing the directory actually tells us -- there is no flag in
+    HRMS saying "this is their work address"."""
+    return (address or '').lower().strip().endswith('@' + OFFICIAL_DOMAIN)
+
+
+def by_domain(people, which='all'):
+    """Narrow a recipient list to company addresses or personal ones.
+
+    `which` is 'all', 'official' or 'personal'. It exists because the two are
+    not the same kind of send: a greeting to somebody's personal Gmail is a
+    company mail arriving in a private inbox, and whether that is wanted is a
+    People & Culture decision, not something this module should make on
+    everybody's behalf. The default is 'all' -- the whole company -- and
+    narrowing is a flag somebody types on purpose.
+    """
+    if which == 'official':
+        return [p for p in people if is_official(p.email)]
+    if which == 'personal':
+        return [p for p in people if not is_official(p.email)]
+    return list(people)
+
+
+def parse_skips(raw):
+    """A skip list, as addresses or employee codes, lower-cased.
+
+    The manual half of a broadcast lives here: anybody People & Culture mean
+    to write to themselves is named and the automated run leaves them out. It
+    takes codes as well as addresses because a shared or odd-looking account
+    is easier to name by its code -- `A001`, the admin account, is in the
+    directory with the name "Admin" and would otherwise be sent a letter
+    beginning "Dear Admin".
+    """
+    return {s.strip().lower() for s in (raw or '').replace('\n', ',').split(',')
+            if s.strip()}
+
+
+def skipped(people, skips):
+    """(to mail, held back) - split by a skip list of addresses or codes."""
+    if not skips:
+        return list(people), []
+    keep, held = [], []
+    for p in people:
+        if (p.email or '').lower() in skips or (p.employee_code or '').lower() in skips:
+            held.append(p)
+        else:
+            keep.append(p)
+    return keep, held
+
+
+def as_rows(people):
+    """The recipient list as rows for a CSV: what somebody sending the
+    remainder by hand needs, with the salutation already worked out so a
+    hand-sent mail says "Dear Praveen Sharma" like every other one."""
+    return [{'code': p.employee_code, 'name': p.name or '',
+             'salutation': salutation(p.name), 'address': p.email,
+             'kind': 'official' if is_official(p.email) else 'personal',
+             'department': p.department or '', 'location': p.location or ''}
+            for p in people]
+
+
 def already_sent(campaign=CAMPAIGN):
     """The addresses this campaign has already reached, lower-cased."""
     from .models import BroadcastMailLog

@@ -140,3 +140,107 @@ class BroadcastTests(TestCase):
         self.assertTrue(row.ok)
         self.assertEqual(row.employee_code, 'HO0001')
         self.assertEqual(row.name, 'PRAVEEN SHARMA')
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+                   EMAIL_DEV_ONLY=True)
+class OfficialAndManualTests(TestCase):
+    """Most of the company is on a personal address, and some people are
+    written to by hand. Both of those have to be sayable without editing code
+    on the evening of the send."""
+
+    def setUp(self):
+        mail.outbox = []
+        self.work = person('HO0001', 'praveen@apisindia.com', 'PRAVEEN SHARMA')
+        self.gmail = person('SL0002', 'ramesh.kumar@gmail.com', 'RAMESH KUMAR')
+        self.other = person('SL0003', 'sunita@yahoo.co.in', 'SUNITA RAO')
+        # The directory really does carry this one - it turned up in the first
+        # dry run on QA, and a letter beginning "Dear Admin" is exactly what
+        # the skip list is for.
+        self.admin = person('A001', 'admin@apisindia.com', 'Admin')
+
+    # ── official vs personal ────────────────────────────────────────────────
+
+    def test_a_company_address_is_recognised_and_a_personal_one_is_not(self):
+        self.assertTrue(broadcast.is_official('praveen@apisindia.com'))
+        self.assertFalse(broadcast.is_official('ramesh.kumar@gmail.com'))
+
+    def test_a_lookalike_domain_is_not_a_company_address(self):
+        # The suffix match has to include the @, or "notapisindia.com" passes.
+        self.assertFalse(broadcast.is_official('someone@notapisindia.com'))
+        self.assertFalse(broadcast.is_official('apisindia.com@gmail.com'))
+
+    def test_official_only_leaves_the_personal_addresses_alone(self):
+        call_command('send_new_year_wishes', domain='official', sleep=0, stdout=None)
+        self.assertEqual({m.to[0] for m in mail.outbox},
+                         {'praveen@apisindia.com', 'admin@apisindia.com'})
+
+    def test_personal_only_leaves_the_company_addresses_alone(self):
+        call_command('send_new_year_wishes', domain='personal', sleep=0, stdout=None)
+        self.assertEqual({m.to[0] for m in mail.outbox},
+                         {'ramesh.kumar@gmail.com', 'sunita@yahoo.co.in'})
+
+    def test_the_default_is_still_everybody(self):
+        call_command('send_new_year_wishes', sleep=0, stdout=None)
+        self.assertEqual(len(mail.outbox), 4)
+
+    def test_a_narrowed_run_does_not_mark_the_people_it_skipped_as_done(self):
+        call_command('send_new_year_wishes', domain='official', sleep=0, stdout=None)
+        call_command('send_new_year_wishes', domain='personal', sleep=0, stdout=None)
+        # Two narrowed runs together reach the whole company, exactly once each.
+        self.assertEqual(len(mail.outbox), 4)
+        self.assertEqual(BroadcastMailLog.objects.filter(ok=True).count(), 4)
+
+    # ── the manual half ─────────────────────────────────────────────────────
+
+    def test_somebody_named_by_code_is_held_back(self):
+        call_command('send_new_year_wishes', skip='A001', sleep=0, stdout=None)
+        self.assertNotIn('admin@apisindia.com', {m.to[0] for m in mail.outbox})
+        self.assertEqual(len(mail.outbox), 3)
+
+    def test_somebody_named_by_address_is_held_back(self):
+        call_command('send_new_year_wishes', skip='sunita@yahoo.co.in', sleep=0, stdout=None)
+        self.assertNotIn('sunita@yahoo.co.in', {m.to[0] for m in mail.outbox})
+
+    def test_a_held_back_person_is_not_recorded_as_sent(self):
+        call_command('send_new_year_wishes', skip='A001', sleep=0, stdout=None)
+        self.assertFalse(BroadcastMailLog.objects
+                         .filter(address='admin@apisindia.com').exists(),
+                         'a person mailed by hand must not look like an automated send')
+
+    def test_a_skip_file_holds_the_manual_list(self):
+        with TemporaryDirectory() as d:
+            f = Path(d) / 'manual.txt'
+            f.write_text('A001\nsunita@yahoo.co.in\n', encoding='utf-8')
+            call_command('send_new_year_wishes', skip_file=str(f), sleep=0, stdout=None)
+        self.assertEqual({m.to[0] for m in mail.outbox},
+                         {'praveen@apisindia.com', 'ramesh.kumar@gmail.com'})
+
+    def test_a_missing_skip_file_stops_the_run_rather_than_mailing_everybody(self):
+        from django.core.management.base import CommandError
+        with self.assertRaises(CommandError):
+            call_command('send_new_year_wishes', skip_file='nope.txt', sleep=0, stdout=None)
+        self.assertEqual(mail.outbox, [])
+
+    # ── the export somebody hand-sends from ─────────────────────────────────
+
+    def test_export_writes_the_list_and_sends_nothing(self):
+        with TemporaryDirectory() as d:
+            out = Path(d) / 'recipients.csv'
+            call_command('send_new_year_wishes', export=str(out), stdout=None)
+            body = out.read_text(encoding='utf-8-sig')
+        self.assertEqual(mail.outbox, [])
+        self.assertEqual(BroadcastMailLog.objects.count(), 0)
+        self.assertIn('salutation', body)
+        # The salutation is worked out for the hand-sent mails too.
+        self.assertIn('Praveen Sharma', body)
+        self.assertIn('personal', body)
+
+    def test_export_respects_the_same_narrowing_the_send_would(self):
+        with TemporaryDirectory() as d:
+            out = Path(d) / 'manual.csv'
+            call_command('send_new_year_wishes', domain='personal', export=str(out),
+                         stdout=None)
+            body = out.read_text(encoding='utf-8-sig')
+        self.assertIn('ramesh.kumar@gmail.com', body)
+        self.assertNotIn('praveen@apisindia.com', body)
