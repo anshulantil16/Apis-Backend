@@ -455,6 +455,32 @@ the frontend's `PoliciesPage.tsx`. It goes through the moderation gate above.
   writes a `BuiltInRemoval` (filename, who, when) and the page hides it.
   Delete that row in Django admin to put the policy back.
 
+## The holiday list (`noticeboard.Holiday`) - one migration per circular
+
+The signed HR circular is transcribed into a data migration and nothing else
+reads a year from code: 2026 is `0002_seed_holiday_circular`, 2027 is
+`0011_seed_holidays_2027`. The dashboard card and Ask APIS both read
+`GET /api/noticeboard/holidays/` and filter to dates from today onward, so a
+new year appears on its own as the old one runs out - **there is no frontend
+release in adding a year.**
+
+- **The check worth making is the circular's own total.** Every column of the
+  sheet totals 13 days; `seed()` asserts 13 per zone before it writes
+  anything, so a slip in a hand transcription refuses to apply rather than
+  quietly shortening one state's year.
+- **Seeding is `get_or_create` on (zone, date, name)**, the same three fields
+  as the model's unique constraint, so re-running it or applying it where an
+  admin has already typed a day in adds nothing twice.
+- **A past year is never deleted.** The reverse of 0011 drops 2027 only.
+- **The zones changed shape in 2027 and may again.** Head office became its
+  own column (`ho`) - it shares neither 15 January nor 1 May with the northern
+  states - and Bihar and Jharkhand merged into one column but stay two zones,
+  both given that column's days. 0011 updates `label` and `sort_order` on the
+  zones that were already there, so the picker matches the current circular.
+- Attendance does **not** read this table. Its holidays come per employee from
+  Pocket HRMS (`hrms.holidays(year)`), so nothing here changes who is marked
+  absent.
+
 ## Daily News (`noticeboard.NewsItem`)
 
 The strip under Your Tools. Stories about the market APIS sells into — APIs,
