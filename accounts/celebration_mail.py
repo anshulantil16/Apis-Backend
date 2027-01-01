@@ -223,19 +223,51 @@ def still_to_send(today=None, include_placeholder=False):
 # `background-color` followed by a `background-image`, so a client that does
 # not do gradients -- Outlook on Windows, chiefly -- renders the solid colour
 # underneath instead of nothing at all.
+#
+# **It is a light design.** The first cut was dark -- near-black with a cyan
+# glow -- and read as a product launch rather than as a letter from People &
+# Culture. Going light is not a matter of swapping two constants: a bright
+# accent that carried the dark version becomes unreadable as text on a pale
+# tint, and the hairline grey that separated things on black disappears
+# entirely. Both are handled below, and every text pair is checked against the
+# 4.5:1 contrast floor rather than eyeballed.
 
-INK = '#050A12'        # the ground
-PANEL = '#0B1826'      # the letter below the poster
-LINE = '#1B2F3F'       # hairlines
-TEXT = '#EAF4F6'
-MUTED = '#8AA4AD'
+GROUND = '#EDF3F5'     # the page behind the card
+CARD = '#FFFFFF'       # the card itself
+LINE = '#DCE7EB'       # hairlines
+TEXT = '#12323A'       # body copy
+# Captions and the sign-off. Darker than it looks like it needs to be: the
+# eyebrow and the footer are 11px, and at the first light-theme value (#5F7C85)
+# they sat at 3.85:1 on the wash -- under the 4.5:1 normal-text floor, on the
+# smallest type in the mail. This clears 4.5:1 on all four backgrounds
+# (wash, card and ground) with the worst pair at 5.29:1.
+MUTED = '#4C666D'
 
-# The two occasions are told apart by colour, not only by wording: teal for a
-# birthday (the APIS brand colour), amber for an anniversary. Somebody who gets
-# both in a lifetime should be able to tell them apart at a glance.
+# The two occasions are told apart by colour, not only by wording: APIS teal for
+# a birthday, bronze for an anniversary. Somebody who gets both should be able
+# to tell them apart at a glance.
+#
+# **`accent` has to be readable as text on `wash`, which is what rules the
+# choice of colour on a light ground.** The dark version of this used a bright
+# cyan and a bright amber, and neither survives the switch: #F5C451 on a pale
+# tint is about 1.8:1 and is effectively invisible. So the anniversary accent is
+# a bronze dark enough to read, and the amber it came from survives only as the
+# badge border and the rule along the top, where it is decoration and not words.
 THEME = {
-    BIRTHDAY:    {'accent': '#2DE1D0', 'deep': '#0B6670', 'soft': 'rgba(45,225,208,'},
-    ANNIVERSARY: {'accent': '#F5C451', 'deep': '#8A6418', 'soft': 'rgba(245,196,81,'},
+    BIRTHDAY: {
+        'accent': '#0B6670',                 # the APIS brand teal
+        'deep':   '#073F46',
+        'light':  '#3FA3AD',                 # the bright end of the top rule
+        'wash':   '#E3F1F2',                 # the tint behind the headline
+        'soft':   'rgba(11,102,112,',
+    },
+    ANNIVERSARY: {
+        'accent': '#8A5D0B',                 # bronze: amber cannot be text here
+        'deep':   '#5E3F05',
+        'light':  '#E3B048',
+        'wash':   '#FAF0DA',
+        'soft':   'rgba(138,93,11,',
+    },
 }
 
 HEADLINE = {BIRTHDAY: 'HAPPY BIRTHDAY', ANNIVERSARY: 'HAPPY WORK ANNIVERSARY'}
@@ -312,6 +344,7 @@ def _plain(name, occasion, years):
 def _html(name, occasion, years):
     t = THEME[occasion]
     accent, deep, soft = t['accent'], t['deep'], t['soft']
+    light, wash = t['light'], t['wash']
     who = salutation(name)
     head = HEADLINE[occasion]
     paras = list(BIRTHDAY_BODY if occasion == BIRTHDAY else ANNIVERSARY_BODY)
@@ -320,13 +353,13 @@ def _html(name, occasion, years):
     # say the same thing in the same order.
     extra = milestone(years) if occasion == ANNIVERSARY else ''
 
-    # The glow behind the headline. Two stacked radial gradients read as a
-    # light source rather than a coloured box; both degrade to `INK`.
-    glow = (f'background-color:{INK};'
-            f'background-image:radial-gradient(ellipse 80% 60% at 50% 0%,{soft}0.20) 0%,'
-            f'rgba(5,10,18,0) 70%),'
-            f'radial-gradient(ellipse 60% 40% at 50% 100%,{soft}0.10) 0%,'
-            f'rgba(5,10,18,0) 70%);')
+    # The wash behind the headline. A flat tint as the fallback, then a radial
+    # gradient fading it out towards the bottom so the poster area lifts off the
+    # letter below rather than reading as a coloured block with a hard edge.
+    # Outlook takes the flat tint and still looks deliberate.
+    glow = (f'background-color:{wash};'
+            f'background-image:radial-gradient(ellipse 90% 70% at 50% 0%,'
+            f'{soft}0.14) 0%,{soft}0.00) 72%);')
 
     def para(p, colour=TEXT):
         return (f'<p style="margin:0 0 16px;font-size:15px;line-height:26px;'
@@ -344,7 +377,8 @@ def _html(name, occasion, years):
         badge = f'''
           <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center"
                  style="margin:0 auto 10px;">
-            <tr><td style="padding:9px 22px;border:1px solid {accent};border-radius:999px;
+            <tr><td style="padding:9px 22px;background-color:{CARD};
+                           border:1px solid {light};border-radius:999px;
                            font-family:'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;
                            font-size:13px;letter-spacing:2px;color:{accent};
                            text-transform:uppercase;white-space:nowrap;">
@@ -359,19 +393,20 @@ def _html(name, occasion, years):
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{head}</title></head>
-<body style="margin:0;padding:0;background-color:{INK};">
+<body style="margin:0;padding:0;background-color:{GROUND};">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;">
 {preheader}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
-       style="background-color:{INK};">
+       style="background-color:{GROUND};">
 <tr><td align="center" style="padding:28px 12px 40px;">
 
   <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0"
-         style="width:600px;max-width:100%;border-collapse:collapse;">
+         style="width:600px;max-width:100%;border-collapse:collapse;
+                background-color:{CARD};">
 
-    <!-- the light along the top edge -->
-    <tr><td style="height:3px;line-height:3px;font-size:0;background-color:{accent};
-                   background-image:linear-gradient(90deg,{deep} 0%,{accent} 50%,{deep} 100%);">&nbsp;</td></tr>
+    <!-- the band along the top edge -->
+    <tr><td style="height:4px;line-height:4px;font-size:0;background-color:{accent};
+                   background-image:linear-gradient(90deg,{deep} 0%,{light} 50%,{deep} 100%);">&nbsp;</td></tr>
 
     <!-- the poster -->
     <tr><td align="center" style="{glow}padding:54px 28px 46px;border-left:1px solid {LINE};
@@ -389,11 +424,13 @@ def _html(name, occasion, years):
       <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center"
              style="margin:18px auto 20px;">
         <tr>
+          <!-- `light`, not `LINE`: the hairline grey is all but invisible
+               against the wash, which is the thing a light theme gets wrong. -->
           <td style="width:30px;height:1px;line-height:1px;font-size:0;
-                     background-color:{LINE};">&nbsp;</td>
+                     background-color:{light};">&nbsp;</td>
           <td style="padding:0 9px;font-size:13px;color:{accent};line-height:13px;">&bull;</td>
           <td style="width:30px;height:1px;line-height:1px;font-size:0;
-                     background-color:{LINE};">&nbsp;</td>
+                     background-color:{light};">&nbsp;</td>
         </tr>
       </table>
 
@@ -405,7 +442,7 @@ def _html(name, occasion, years):
     </td></tr>
 
     <!-- the letter -->
-    <tr><td style="background-color:{PANEL};padding:34px 36px 30px;
+    <tr><td style="background-color:{CARD};padding:34px 36px 30px;
                    border-left:1px solid {LINE};border-right:1px solid {LINE};
                    font-family:'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">
       <p style="margin:0 0 16px;font-size:15px;line-height:26px;color:{TEXT};">
@@ -417,7 +454,7 @@ def _html(name, occasion, years):
         APIS India Limited</p>
     </td></tr>
 
-    <tr><td style="background-color:{INK};border:1px solid {LINE};border-top:0;
+    <tr><td style="background-color:{GROUND};border:1px solid {LINE};border-top:0;
                    padding:18px 36px 22px;
                    font-family:'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">
       <p style="margin:0;font-size:11px;line-height:18px;color:{MUTED};">

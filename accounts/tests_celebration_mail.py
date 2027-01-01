@@ -258,6 +258,56 @@ class TheLetterItself(TestCase):
                          else cm.ANNIVERSARY_BODY):
                 self.assertIn(para, text)
 
+    def test_every_text_colour_is_readable_on_what_is_behind_it(self):
+        """The light theme's one real risk, and it went wrong once already.
+
+        On the dark design a bright cyan headline and a pale grey caption were
+        both fine. Lightening the ground inverted that: #F5C451 became
+        invisible as text, and the caption grey fell to 3.85:1 on the wash --
+        on the 11px eyebrow and footer, the smallest type in the mail. This
+        pins the 4.5:1 floor so the next person who lightens a constant finds
+        out here rather than in somebody's inbox.
+        """
+        def luminance(hex_colour):
+            h = hex_colour.lstrip('#')
+            parts = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+            parts = [(v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4)
+                     for v in parts]
+            return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+        def contrast(fg, bg):
+            a, b = luminance(fg), luminance(bg)
+            return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+
+        for occasion in cm.OCCASIONS:
+            t = cm.THEME[occasion]
+            pairs = [
+                ('headline on the wash', t['accent'], t['wash']),
+                ('eyebrow on the wash', cm.MUTED, t['wash']),
+                ('name on the wash', cm.TEXT, t['wash']),
+                ('badge text on the card', t['accent'], cm.CARD),
+                ('body on the card', cm.TEXT, cm.CARD),
+                ('sign-off on the card', cm.MUTED, cm.CARD),
+                ('footer on the ground', cm.MUTED, cm.GROUND),
+            ]
+            for what, fg, bg in pairs:
+                got = contrast(fg, bg)
+                self.assertGreaterEqual(
+                    got, 4.5,
+                    f'{occasion}: {what} is {got:.2f}:1 ({fg} on {bg}) — '
+                    f'normal text needs 4.5:1')
+
+    def test_the_design_is_light(self):
+        """A guard on the whole palette rather than on one colour: the ground
+        the reader sees is pale and the body copy on it is dark. Inverting this
+        is what "make it lighter" was asking to undo."""
+        self.assertGreater(int(cm.GROUND.lstrip('#')[0:2], 16), 0xD0)
+        self.assertEqual(cm.CARD, '#FFFFFF')
+        self.assertLess(int(cm.TEXT.lstrip('#')[0:2], 16), 0x40)
+        for occasion in cm.OCCASIONS:
+            wash = cm.THEME[occasion]['wash']
+            self.assertGreater(int(wash.lstrip('#')[0:2], 16), 0xD0, wash)
+
     def test_the_two_occasions_do_not_look_the_same(self):
         """Told apart by colour as well as wording."""
         _, _, birthday = cm.build_mail('X', cm.BIRTHDAY)
