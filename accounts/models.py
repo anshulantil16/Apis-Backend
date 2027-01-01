@@ -19,6 +19,8 @@ import os
 import secrets
 from datetime import timedelta
 
+from django.conf import settings
+from django.core.files.storage import FileSystemStorage
 from django.db import models
 from django.utils import timezone
 
@@ -78,6 +80,10 @@ class AppKey(models.TextChoices):
     # Everybody's value nominations, counted (nominations/views.py). The form
     # itself is open to every employee and needs no grant; this is the results.
     NOMINATIONS_RESULTS = 'nominations-results', 'UPLIFT Stars - results'
+    # Mails the whole company at once (accounts/broadcast_views.py). The
+    # narrowest grant in the list by intent: one press reaches every employee
+    # from the company's own address, and that is not undoable.
+    COMPANY_MAILER = 'company-mailer', 'Company Mailer'
 
 
 # A grant that also opens another tool: full access to the NPD tracker is no
@@ -725,3 +731,110 @@ class BroadcastMailLog(models.Model):
 
     def __str__(self):
         return f'{self.campaign} -> {self.address} ({"ok" if self.ok else self.error})'
+
+
+class _BroadcastStorage(FileSystemStorage):
+    """FileSystemStorage that asks for its directory every time it is used.
+
+    The base class caches `location` as a `cached_property` from whatever
+    was passed to `__init__`, which for a model field means "the value the
+    setting had at import time". Overriding both as plain properties is
+    what lets a test redirect the uploads somewhere disposable.
+    """
+
+    @property
+    def base_location(self):
+        return (getattr(settings, 'BROADCAST_FILES_DIR', None)
+                or os.path.join(settings.BASE_DIR, 'broadcast_files'))
+
+    @property
+    def location(self):
+        return os.path.abspath(self.base_location)
+
+
+def _broadcast_storage():
+    """Where an uploaded video and joiners sheet are kept.
+
+    **Not under `media/`.** Everything there is served by URL on our own
+    origin, and this directory holds an uploaded spreadsheet of colleagues'
+    personal addresses. The same reasoning as `pms/erp_download.py`, which
+    keeps the ERP customer sheet out of `media/` for its phone numbers and
+    GST ids. `broadcast_files/` is gitignored for the same reason.
+
+    `BROADCAST_FILES_DIR` redirects it, which the tests set to a temporary
+    directory. Without that they upload into the real folder and leave a
+    video and four spreadsheets behind on the developer's machine -- which
+    is exactly what happened the first time, and they were nearly committed.
+
+    **The directory is resolved per operation, not here.** Django calls a
+    `storage=` callable once, while the model class is being built, so a
+    plain `FileSystemStorage(location=...)` reads the setting at import and
+    `override_settings` in a test can never move it -- the first attempt did
+    exactly that and went on writing into the real folder.
+    """
+    return _BroadcastStorage()
+
+
+class BroadcastCampaign(models.Model):
+    """One company-wide mail being prepared, sent, or already sent.
+
+    This is the screen's half of `accounts/broadcast.py`: somewhere to put
+    the video and the joiners sheet, a time to go at, and a record of what
+    happened. The sending itself is the same code the management command
+    runs -- the tool is a way to drive it without SSH, never a second
+    implementation of it.
+
+    `key` is the campaign key the mail log is written under, so a campaign
+    prepared here and a run started from the command line are the same send
+    and skip the same people.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT    = 'draft',    'Being prepared'
+        SCHEDULED = 'scheduled', 'Scheduled'
+        SENDING  = 'sending',  'Going out'
+        SENT     = 'sent',     'Sent'
+        FAILED   = 'failed',   'Stopped with errors'
+
+    key     = models.CharField(max_length=60, unique=True)
+    title   = models.CharField(max_length=200, blank=True)
+    status  = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
+
+    video   = models.FileField(upload_to='', storage=_broadcast_storage,
+                               blank=True, null=True)
+    # A link instead of, or beside, the attachment. The one thing that turns
+    # ten gigabytes of outbound mail into a few megabytes.
+    video_url = models.URLField(blank=True)
+    joiners = models.FileField(upload_to='', storage=_broadcast_storage,
+                               blank=True, null=True)
+
+    # 'all', 'official' or 'personal' - see broadcast.by_domain.
+    domain  = models.CharField(max_length=20, default='all')
+    # Addresses or employee codes to leave out, one per line: the people
+    # somebody is writing to by hand.
+    skip    = models.TextField(blank=True)
+
+    # When it should go. Null means "not scheduled" -- it goes when somebody
+    # presses Send. A past time with status SCHEDULED is what the runner picks
+    # up, so the screen never has to poll.
+    scheduled_for = models.DateTimeField(null=True, blank=True)
+
+    started_at  = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    sent_count   = models.PositiveIntegerField(default=0)
+    failed_count = models.PositiveIntegerField(default=0)
+    note = models.CharField(max_length=500, blank=True)
+
+    created_by = models.CharField(max_length=254, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.key} ({self.status})'
+
+    @property
+    def is_running(self):
+        return self.status == self.Status.SENDING

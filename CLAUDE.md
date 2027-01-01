@@ -1043,6 +1043,50 @@ from a browser.
   time. Same rule, and the same reason, as the FSSAI and PO reminder crons
   below: it is scheduled on the portal and nowhere else.
 
+## Company Mailer - the screen, and why the send is on a thread
+
+`accounts/broadcast_views.py` (`/api/broadcast/`), `broadcast_run.py` and
+`features/mailer/` drive the same `accounts/broadcast.py` the management
+command does. **There is no second implementation of a company-wide mail**,
+which matters more here than usual: the failure mode of a duplicate code path
+is seven hundred people getting the greeting twice.
+
+- **`AppKey.COMPANY_MAILER` gates every endpoint, reads included.** It is the
+  narrowest grant in the portal by intent - one press mails every employee
+  from the company's address and cannot be taken back - and who has an
+  address is a directory-wide fact an ungranted tile should not answer.
+- **`people_for()` is the only place the recipient list is built**, so the
+  count the screen prints above the button is the list the send works
+  through. A screen that computes its own would eventually disagree with the
+  send, and nobody would find out until afterwards.
+- **The send runs on a thread and the request returns at once.** Hundreds of
+  SMTP conversations can last hours; a browser cannot hold that and a blocked
+  gunicorn worker is one not serving the portal. Progress is read back out of
+  `BroadcastMailLog`, which the send writes per person anyway, so it is still
+  right after a restart and right for a run started from the command line.
+- **`BROADCAST_SEND_INLINE` runs it on the calling thread, for tests only.**
+  A Django `TestCase` is one uncommitted transaction on one connection, so a
+  second thread sees an empty database and writes rows the test cannot read -
+  the send appears to do nothing at all. The tests run the real code inline
+  rather than paying for `TransactionTestCase`; only `threading.Thread` goes
+  unexercised.
+- **`run_scheduled_broadcasts` WAITS for the send to finish, and that is not
+  optional.** Cron exiting would kill the thread mid-run - it looked fine in
+  testing and would have sent about four mails. One cron line every five
+  minutes serves every future broadcast; the time is picked in the browser,
+  because editing `/etc/cron.d` from a web request is not something this
+  portal is going to do.
+- **A test send takes its address from the session and writes no log row.**
+  It cannot be aimed at anybody else, and proof-reading the letter five times
+  does not mark the sender done for the real run.
+- **Uploads are kept in `broadcast_files/`, not under `media/`.** Everything
+  there is served by URL on our own origin, and this holds a spreadsheet of
+  colleagues\' personal addresses. Same reasoning as `pms/erp_download.py`.
+- Migration `0025_broadcast_campaign` was **hand-stripped of six `AlterField`
+  operations on `id`** that the generator swept in. That drift predates this
+  work and rewriting the primary key of `PortalUser` and `ActivityLog` on a
+  live MySQL install is not something to bundle into a mail tool.
+
 ## Never ask the database what day it is — MySQL here has no timezone tables
 
 `CONVERT_TZ` returns **NULL** on both MySQL installs. Verified on the live

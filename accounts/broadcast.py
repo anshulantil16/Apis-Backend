@@ -46,6 +46,22 @@ DEFAULT_SLEEP = 1.0
 # recipient rather than one.
 RECONNECT_EVERY = 25
 
+# Seconds the SMTP socket may be idle or mid-write before it gives up.
+#
+# **This is why a video attachment appeared not to send at all.** It was 60,
+# and a ~14 MB encoded message takes longer than that to push out of this
+# server. `socket.timeout` is a subclass of `OSError`; smtplib catches
+# `OSError` around `sock.sendall()` and re-raises it as
+# `SMTPServerDisconnected('Server not connected')` -- so a slow upload
+# reports itself as the server hanging up, and every obvious reading of that
+# message (wrong password, blocked port, attachment refused for size) is
+# wrong. A plain letter sent fine on the same account at the same moment,
+# which is what made it look like a size limit.
+#
+# Ten minutes is per message and generous on purpose: an unfinished upload
+# costs a retry, and the run is resumable anyway.
+SMTP_TIMEOUT = 600
+
 CAMPAIGN = 'new-year-2027'
 SUBJECT = 'A New Year message from our Managing Director'
 
@@ -345,8 +361,8 @@ def _video_line(attached_name='', video_url=''):
         return (f'The video message from our Managing Director is attached to this mail '
                 f'as <strong>{attached_name}</strong>.')
     if video_url:
-        return (f'You can watch the video message here: '
-                f'<a href="{video_url}" style="color:#0B6670;">{video_url}</a>')
+        return (f'You can watch the video message from our Managing Director '
+                f'here: <a href="{video_url}" style="color:#0B6670;">{video_url}</a>')
     return 'We invite you to watch the video message below.'
 
 
@@ -468,7 +484,7 @@ def _connection():
         host=settings.EMAIL_HOST, port=settings.EMAIL_PORT,
         username=settings.OFFER_LETTER_EMAIL_HOST_USER,
         password=settings.OFFER_LETTER_EMAIL_HOST_PASSWORD,
-        use_tls=settings.EMAIL_USE_TLS, timeout=60,
+        use_tls=settings.EMAIL_USE_TLS, timeout=SMTP_TIMEOUT,
     )
 
 
