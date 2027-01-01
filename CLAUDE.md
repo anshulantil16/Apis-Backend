@@ -1087,6 +1087,83 @@ is seven hundred people getting the greeting twice.
   work and rewriting the primary key of `PortalUser` and `ActivityLog` on a
   live MySQL install is not something to bundle into a mail tool.
 
+## Birthday & anniversary mail (`accounts/celebration_mail.py`) — 1 Jan is not a birthday
+
+A mail from People & Culture that arrives on the day by itself, so nobody is
+missed on a Sunday or on a plant floor. `manage.py send_celebration_wishes`,
+from cron. The in-portal wishes (`accounts/wishes.py`) are the other half and
+are unchanged — colleagues still wish each other on the dashboard.
+
+**The single most important fact here, and it is measured.** 35 of 622 active
+people carry a date of birth of **1 January** — 5.6% of the company on one day,
+against a 2.1 daily average and a second-placed real date (15 July) of 9. That
+is **16.3× the average day**, which no real population does, and their birth
+*years* spread normally across 1974–2004. It is the standard Indian HR stand-in
+for "date not known": the year came off an ID document or a stated age and the
+day/month were filled in as 01-01.
+
+So `PLACEHOLDER_BIRTHDAYS` holds `(1, 1)`, those birthdays are **held back and
+named**, and the command prints them with the fix (a real date in HRMS).
+Without it, 1 January would wish 35 people a happy birthday on a day that is
+not theirs, every year, from the company's own address. `--include-placeholder`
+is the escape hatch for once somebody confirms a date, and is never the default.
+
+**It applies to birthdays only.** A joining date on the 1st is not suspect —
+the same directory joins 25 people on 1 April, 24 on 1 October and 22 on
+1 July, because companies genuinely onboard in batches. Those anniversaries are
+real and are mailed. Applying the guard to both would silence every batch
+intake.
+
+The rest:
+
+- **Whose day it is, is computed in one place.** `wishes.next_occurrence` and
+  `wishes.occasion_date_for` decide it here too, and a test asserts the card
+  and the mail agree day by day. A second copy would let the card say 15 March
+  while the mail went on the 16th, invisible until somebody's birthday. It
+  inherits the leap-day fallback (29 Feb → the 28th) and "a first anniversary
+  has not happened yet" for free.
+- **The day is the campaign key**, so `BroadcastMailLog`'s unique
+  `(campaign, address)` makes the send idempotent *per day*:
+  `birthday-2027-03-15` can reach one person once. That is what makes the cron
+  safe to run hourly, safe to re-run after a failure, and safe for somebody
+  checking by hand — and next year is a new key rather than a second reading of
+  this one. The table is reused rather than copied, for the same reason there
+  is one send engine.
+- **A birthday mail never mentions age, and a test pins it** — no digit appears
+  in the subject or the text at all. The celebrations payload deliberately
+  carries no birth year; a mail printing an age is worse, because it is in
+  writing and from the company. Only the anniversary counts years, because
+  years of service is the point of an anniversary and is not private.
+- **The mail body IS the poster** — a dark card with a glow, the person's name
+  in large type, teal for a birthday and amber for an anniversary. Chosen over
+  a rendered image on purpose: an image needs a font on the server, is blocked
+  by default in several clients, is unreadable to a screen reader, and is drawn
+  at one fixed width. Tables and inline styles, gradients written as a
+  `background-color` then a `background-image` so Outlook renders the solid
+  underneath rather than nothing.
+- **The two copies of the letter say the same thing**, and a test checks it:
+  the text part is a real letter, not a note saying to turn HTML on.
+- `--preview <address>` sends both samples to one address and **writes no log
+  row**, so proof-reading cannot mark a real recipient done. It uses a made-up
+  name rather than a colleague's.
+- People HRMS holds no address for are **named**, not counted — they are still
+  on the dashboard card, so colleagues can wish them on screen, but no mail can
+  reach them. A held-back placeholder is not also listed there: one record under
+  two headings asks somebody to fix an address so a mail can go out on a day
+  that is not their birthday.
+- One person can have both occasions on one day and then gets two mails —
+  about two people a year across the directory. Honest, and it needs no third
+  design nobody ever sees.
+- **The cron is PORTAL-ONLY**, same rule and same reason as the FSSAI and PO
+  reminders: QA shares the directory and the mail account, so a real run there
+  mails the actual company a second time. **On QA, `--dry-run` or `--preview`
+  and nothing else.** Remember the host clock is `Etc/UTC` — subtract 5h30m
+  from the IST time meant.
+- The directory carries accounts as well as people (`A001`, named "Admin").
+  That one is caught by the placeholder guard today; a non-person with a
+  real-looking date of birth would not be, so it is worth a look if one ever
+  appears in the dry run.
+
 ## Never ask the database what day it is — MySQL here has no timezone tables
 
 `CONVERT_TZ` returns **NULL** on both MySQL installs. Verified on the live
