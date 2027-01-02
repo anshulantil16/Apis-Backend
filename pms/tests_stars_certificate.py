@@ -372,3 +372,37 @@ class TheAdvisoryEmail(TestCase):
     def test_it_is_sent_from_the_hr_letters_account(self):
         from django.conf import settings
         self.assertEqual(self.send().from_email, settings.OFFER_LETTER_EMAIL_HOST_USER)
+
+
+class TheGateAnswersTheShapeItsCallersTest(TestCase):
+    """`_gate` must hand back the refusal, not require_app's (user, err) pair.
+
+    Every handler in the module spells the check as::
+
+        denied = _gate(request)
+        if denied:
+            return denied
+
+    A 2-tuple is always truthy, so while `_gate` returned the pair a *granted*
+    caller returned `(user, None)` to DRF and every endpoint answered 500 —
+    the feature was unreachable for everybody, and the symptom on screen was
+    an Excel template that downloaded as a corrupt file. Nothing about the old
+    code looked wrong: both halves read sensibly on their own.
+    """
+
+    def test_a_granted_caller_is_not_refused_with_a_truthy_tuple(self):
+        from unittest import mock
+
+        from pms.views import stars_certificates as views
+
+        with mock.patch.object(views, 'require_app', return_value=('a-user', None)):
+            self.assertIsNone(views._gate(object()))
+
+    def test_a_refusal_is_passed_straight_through(self):
+        from unittest import mock
+
+        from pms.views import stars_certificates as views
+
+        refusal = object()
+        with mock.patch.object(views, 'require_app', return_value=(None, refusal)):
+            self.assertIs(views._gate(object()), refusal)

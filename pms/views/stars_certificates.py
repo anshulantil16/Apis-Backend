@@ -35,7 +35,20 @@ from .common import _clip_to_field
 
 
 def _gate(request):
-    return require_app(request, AppKey.OFFER_LETTERS)
+    """The refusal, or None — NOT require_app's (user, err) pair.
+
+    Every handler here spells the check `denied = _gate(request)` and returns
+    `denied` if it is truthy. Handing back the pair made that test meaningless:
+    a 2-tuple is always truthy, so a granted caller returned `(user, None)` to
+    DRF, which cannot render a tuple, and **every S.T.A.R.S endpoint answered
+    500 — to everybody, grant or no grant.** The FSSAI and PO gates return the
+    pair and their callers unpack it; this one returns the refusal and its
+    callers test it. Either shape works, but the helper and its callers have to
+    agree, and nothing about a tuple being truthy says out loud that they do
+    not.
+    """
+    _user, denied = require_app(request, AppKey.OFFER_LETTERS)
+    return denied
 
 
 CHANNEL_ALIASES = {
