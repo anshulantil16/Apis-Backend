@@ -40,17 +40,46 @@ WARNING_TYPE_ALIASES = {
 }
 
 
-def _normalise_warning_type(val):
+def _type_key(val):
+    """The sheet's Warning Type text, reduced to a WARNING_TYPE_ALIASES key."""
+    return ' '.join(str(val or '').strip().lower().replace('-', ' ').split())
+
+
+def _known_warning_type(val):
+    """True where HR's Warning Type text names a letter we actually know.
+
+    Separate from `_normalise_warning_type` so the upload can TELL somebody
+    their spelling was not recognised. Falling back silently is what made a
+    misspelt advisory go out as a disciplinary warning.
+    """
+    key = _type_key(val)
+    return bool(key) and key in WARNING_TYPE_ALIASES
+
+
+def _normalise_warning_type(val, default='first'):
     """Map whatever HR typed in the sheet to a valid choice. Unrecognised text is
     NOT discarded — it is returned as a custom heading label so the letter still
-    carries the wording they intended instead of silently becoming generic."""
+    carries the wording they intended instead of silently becoming generic.
+
+    `default` is what a blank or unreadable cell falls back to, and it is the
+    whole safety of a bulk advisory run. It used to be hard-coded `'first'`,
+    so on the advisory sheet one typo — "Sales Perfromance Advisory" — or one
+    blank cell produced a **First Written Warning**: the disciplinary heading,
+    "Private & Confidential" in red, "such conduct is not in line with the
+    standards of discipline", and a mail saying so, to a colleague the letter
+    was meant to encourage. The uploader now passes the default its sheet
+    implies, and reports every row it had to fall back on.
+    """
     s = str(val or '').strip()
     if not s:
-        return 'first', ''
-    key = ' '.join(s.lower().replace('-', ' ').split())
+        return default, ''
+    key = _type_key(s)
     if key in WARNING_TYPE_ALIASES:
         return WARNING_TYPE_ALIASES[key], ''
-    return 'first', s
+    # A misspelling is never printed as the heading of a letter whose kind the
+    # sheet already settles -- "Sales Perfromance Advisory" in 15pt navy is
+    # worse than the correct heading plus a warning on the upload.
+    return default, (s if default == 'first' else '')
 
 
 def _split_emails(raw):
@@ -61,11 +90,18 @@ def _split_emails(raw):
 
 def _warning_filename(w):
     """<EMPCODE>_Warning <YYYY-MM-DD>.pdf — searchable by employee code, and
-    date-stamped because one employee can accumulate several warnings."""
+    date-stamped because one employee can accumulate several warnings.
+
+    The advisory is named for what it is. It is not a warning, it is mailed to
+    the colleague it is about, and an attachment called `SL00123_Warning` is
+    the first thing they see — which contradicts the letter inside it and the
+    subject line carrying it.
+    """
     code = w.employee_code or str(w.id)
     safe_code = re.sub(r'[^A-Za-z0-9_-]', '_', str(code))[:40] or str(w.id)
     d = w.letter_date.strftime('%Y-%m-%d') if w.letter_date else 'undated'
-    return f"{safe_code}_Warning {d}.pdf"
+    kind = 'Advisory' if w.warning_type == 'sales_advisory' else 'Warning'
+    return f"{safe_code}_{kind} {d}.pdf"
 
 
 def _build_warning_pdf(w):
@@ -289,6 +325,16 @@ HEADER_MAP = {
     # without a migration.
     'zone': 'zone', 'review period': 'review_period',
     'improvement period': 'improvement_period',
+    # The three standards the letter quotes ("a minimum of 8 hours", "45
+    # calls", "60%"). They are NOT columns on the template, because they are
+    # the same for every row of a run and HR asked for fewer boxes, not more
+    # -- but a quarter that has moved one of them must be able to say so
+    # without a release, which is the whole point of extra_fields. Add the
+    # column to the sheet and it is read; leave it off and the standard
+    # stands. The single-letter form posts the same three keys.
+    'min hours': 'min_hours', 'minimum hours': 'min_hours',
+    'tc plan': 'tc_calls', 'tc target': 'tc_calls',
+    'pc plan': 'pc_percent', 'pc target': 'pc_percent',
     'avg hours worked': 'actual_hours', 'average hours worked': 'actual_hours',
     'tc achieved': 'actual_tc', 'pc achieved': 'actual_pc',
     'aop achieved': 'actual_aop', 'compliance remark': 'actual_compliance',
@@ -299,6 +345,7 @@ HEADER_MAP = {
 # sheet upload and the single-letter form alike, so the two cannot collect
 # different things.
 ADVISORY_SHEET_FIELDS = ('zone', 'review_period', 'improvement_period',
+                         'min_hours', 'tc_calls', 'pc_percent',
                          'actual_hours', 'actual_tc', 'actual_pc', 'actual_aop',
                          'actual_compliance')
 
@@ -445,6 +492,11 @@ class WarningLetterTemplateView(SessionRequiredAPIView):
                                       'nothing.'],
                 ['Letter Date', 'Blank means today.'],
                 ['CC Emails', 'Separate several addresses with a comma.'],
+                ['The standards', 'The letter quotes 8 hours a day, 45 TC calls '
+                                  'and 60% PC. If this quarter\'s approved plan '
+                                  'differs, add a column named Min Hours, TC Plan '
+                                  'or PC Plan and fill in the new figure - the '
+                                  'bullets and the comparisons then use it.'],
             ]
         else:
             rows = [
@@ -615,6 +667,22 @@ class WarningLetterUploadView(SessionRequiredAPIView):
             if key in HEADER_MAP:
                 col_map[HEADER_MAP[key]] = ci
 
+        # WHICH TEMPLATE IS THIS? Decided on the columns, not the sheet name,
+        # because the name is the first thing anybody renames. The advisory
+        # sheet carries the periods and the actuals and NONE of the incident
+        # columns; the warning sheet is the other way round. That answer is
+        # the default for a Warning Type cell that is blank or misspelt, so a
+        # bulk advisory run can no longer turn one row into a disciplinary
+        # warning on a typo.
+        _ADVISORY_ONLY = ('review_period', 'improvement_period', 'actual_hours',
+                          'actual_tc', 'actual_pc', 'actual_aop', 'actual_compliance')
+        _WARNING_ONLY = ('incident_description', 'corrective_action',
+                         'previous_warning_ref', 'response_due_days', 'subject')
+        sheet_default = ('sales_advisory'
+                         if (any(k in col_map for k in _ADVISORY_ONLY)
+                             and not any(k in col_map for k in _WARNING_ONLY))
+                         else 'first')
+
         REQUIRED = [('employee_id', 'Employee ID'), ('name', 'Employee Name')]
         missing = [label for field, label in REQUIRED if field not in col_map]
         if missing:
@@ -670,6 +738,9 @@ class WarningLetterUploadView(SessionRequiredAPIView):
         missing_email_rows = []
         no_detail_rows = []      # no incident description — letter reads generic
         date_fallback_rows = []
+        type_fallback_rows = []  # Warning Type blank or not recognised
+        # (sheet row, code, date, type) for the already-sent check below
+        seen_keys = []
         for row_idx, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
             if not any(row):
                 continue
@@ -679,7 +750,14 @@ class WarningLetterUploadView(SessionRequiredAPIView):
                 skipped_rows.append(row_idx)
                 continue
 
-            wtype, auto_label = _normalise_warning_type(get_val(row, 'warning_type'))
+            raw_type = get_val(row, 'warning_type')
+            wtype, auto_label = _normalise_warning_type(raw_type, default=sheet_default)
+            # Reported whenever we had to fall back, on either sheet. On the
+            # warning sheet unrecognised text is deliberately used as the
+            # heading, so only a BLANK cell is a fallback there.
+            if not _known_warning_type(raw_type) and (
+                    sheet_default != 'first' or not str(raw_type or '').strip()):
+                type_fallback_rows.append(row_idx)
             ldate = parse_date(get_val(row, 'letter_date'))
             if ldate is None:
                 if s_val(row, 'letter_date'):
@@ -700,6 +778,7 @@ class WarningLetterUploadView(SessionRequiredAPIView):
             except (TypeError, ValueError):
                 due = 0
 
+            seen_keys.append((row_idx, emp_id, ldate, wtype))
             rows.append({
                 'emp_id': emp_id, 'name': name, 'email': email,
                 'cc_emails': ', '.join(_split_emails(get_val(row, 'cc_emails'))),
@@ -732,6 +811,27 @@ class WarningLetterUploadView(SessionRequiredAPIView):
         if not rows:
             return Response({'error': 'No valid employee rows found in the file.'}, status=400)
 
+        # ── Has this exact letter already gone out? ──────────────────────
+        # Nothing stops the same sheet being uploaded twice, and this run
+        # mails every row from the company's HR address the moment it is
+        # accepted. A second upload is indistinguishable from the first, so
+        # the employee gets two copies of a letter about their own
+        # performance and the only sign is in the history afterwards.
+        # Reported, never refused: re-sending deliberately (a corrected
+        # letter, a bounced address) is legitimate, so this is the sentence
+        # that makes an accident visible BEFORE the mails go.
+        already_rows = []
+        try:
+            prior = set(
+                WarningLetter.objects
+                .filter(employee_code__in={k[1] for k in seen_keys})
+                .values_list('employee_code', 'letter_date', 'warning_type'))
+            already_rows = [ri for ri, code, ldate, wtype in seen_keys
+                            if (code, ldate, wtype) in prior]
+        except Exception:
+            # A check that cannot run must never block the upload itself.
+            already_rows = []
+
         import threading
         import uuid
         from ..models import WarningLetterBatch
@@ -752,10 +852,24 @@ class WarningLetterUploadView(SessionRequiredAPIView):
         if date_fallback_rows:
             warnings.append(f'{len(date_fallback_rows)} row(s) had an unreadable Letter Date — '
                             f"today's date was used (sheet row {_rowlist(date_fallback_rows)}).")
+        if type_fallback_rows:
+            kind = ('Sales Performance Advisory' if sheet_default == 'sales_advisory'
+                    else 'First Written Warning')
+            warnings.append(
+                f'{len(type_fallback_rows)} row(s) have a blank or unrecognised '
+                f'Warning Type — the {kind} was used (sheet row '
+                f'{_rowlist(type_fallback_rows)}). Check the spelling if that is '
+                f'not the letter you meant to send.')
         if no_detail_rows:
             warnings.append(f'{len(no_detail_rows)} row(s) have no Incident Description — the letter '
                             f'is generated but reads generically (sheet row {_rowlist(no_detail_rows)}). '
                             f'A disciplinary letter without specifics is hard to defend.')
+        if already_rows:
+            warnings.append(
+                f'{len(already_rows)} row(s) ALREADY have a letter of this kind '
+                f'dated the same day (sheet row {_rowlist(already_rows)}). '
+                f'Uploading again sends a second copy — check the History tab '
+                f'first if this was not deliberate.')
         if send_emails and missing_email_rows:
             warnings.append(f'{len(missing_email_rows)} row(s) have no email address — the letter is '
                             f'generated but cannot be emailed (sheet row {_rowlist(missing_email_rows)}).')

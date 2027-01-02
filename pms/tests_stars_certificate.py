@@ -632,3 +632,118 @@ class TheTemplateAsksOnlyForWhatTheLetterUses(TestCase):
 
         for old in ('function', 'grade', 'cadre', 'date of joining'):
             self.assertIn(old, HEADER_MAP)
+
+
+class ABulkAdvisoryRunNeverTurnsIntoAWarning(TestCase):
+    """The one that matters when a whole zone is mailed in one press.
+
+    `_normalise_warning_type` defaulted to `'first'` whatever sheet it was
+    reading, so on the advisory template a blank Warning Type cell -- or one
+    typo in it -- produced a **First Written Warning**: the disciplinary
+    heading, the "such conduct is not in line with the standards of
+    discipline" paragraph, and a mail subject saying Private & Confidential,
+    sent to a colleague the letter exists to encourage. Nothing told HR it
+    had happened. Found by auditing the bulk path on 02-01-2027, before the
+    first real run.
+    """
+
+    def test_a_blank_type_on_the_advisory_sheet_stays_an_advisory(self):
+        from pms.views.warning_letters import _normalise_warning_type
+        for blank in ('', '   ', None):
+            self.assertEqual(
+                _normalise_warning_type(blank, default='sales_advisory'),
+                ('sales_advisory', ''))
+
+    def test_a_misspelt_advisory_is_still_an_advisory(self):
+        from pms.views.warning_letters import _normalise_warning_type
+        for typo in ('Sales Perfromance Advisory', 'Performance Advisory Letter',
+                     'sales performance advisry'):
+            kind, label = _normalise_warning_type(typo, default='sales_advisory')
+            self.assertEqual(kind, 'sales_advisory')
+            # ...and the misspelling is NOT printed as the letter's heading.
+            self.assertEqual(label, '')
+
+    def test_the_warning_sheet_is_unchanged(self):
+        """A blank still means First Written Warning there, and custom
+        wording is still used as the heading -- the template says so."""
+        from pms.views.warning_letters import _normalise_warning_type
+        self.assertEqual(_normalise_warning_type(''), ('first', ''))
+        self.assertEqual(_normalise_warning_type('Habitual Lateness Notice'),
+                         ('first', 'Habitual Lateness Notice'))
+        self.assertEqual(_normalise_warning_type('Final Warning'), ('final', ''))
+
+    def test_a_recognised_type_is_told_apart_from_a_fallback(self):
+        """What the upload's warning to HR is built on."""
+        from pms.views.warning_letters import _known_warning_type
+        for good in ('Sales Performance Advisory', 'SALES ADVISORY',
+                     'Final Warning', 'show-cause notice'):
+            self.assertTrue(_known_warning_type(good), good)
+        for bad in ('', None, 'Sales Perfromance Advisory', 'Whatever'):
+            self.assertFalse(_known_warning_type(bad), bad)
+
+    def test_the_sheet_is_identified_by_its_columns_not_its_name(self):
+        """The advisory sheet carries the actuals and no incident columns.
+
+        A sheet's NAME is the first thing somebody renames, so the default
+        above is chosen on the columns. These two tuples are the test's whole
+        point: if a future column lands in both lists the detection silently
+        stops working and every typo is a warning letter again.
+        """
+        from pms.views.warning_letters import (_TPL_COMMON, _TPL_ADVISORY,
+                                               _TPL_WARNING, HEADER_MAP)
+
+        def fields(headers):
+            return {HEADER_MAP[h.lower().replace('*', '').strip()] for h in headers}
+
+        advisory_only = ('review_period', 'improvement_period', 'actual_hours',
+                         'actual_tc', 'actual_pc', 'actual_aop', 'actual_compliance')
+        warning_only = ('incident_description', 'corrective_action',
+                        'previous_warning_ref', 'response_due_days', 'subject')
+
+        adv = fields(_TPL_COMMON + _TPL_ADVISORY)
+        warn = fields(_TPL_COMMON + _TPL_WARNING)
+
+        self.assertTrue(any(k in adv for k in advisory_only))
+        self.assertFalse(any(k in adv for k in warning_only))
+        self.assertTrue(any(k in warn for k in warning_only))
+        self.assertFalse(any(k in warn for k in advisory_only))
+
+    def test_the_advisory_attachment_is_not_called_a_warning(self):
+        """It is mailed to the person it is about, who reads the filename
+        before they read the letter."""
+        from pms.views.warning_letters import _warning_filename
+        from pms.models import WarningLetter
+        import datetime
+
+        adv = WarningLetter(employee_code='SL00123', warning_type='sales_advisory',
+                            letter_date=datetime.date(2027, 1, 2))
+        warn = WarningLetter(employee_code='EMP001', warning_type='first',
+                             letter_date=datetime.date(2027, 1, 2))
+        self.assertEqual(_warning_filename(adv), 'SL00123_Advisory 2027-01-02.pdf')
+        self.assertEqual(_warning_filename(warn), 'EMP001_Warning 2027-01-02.pdf')
+
+    def test_the_standards_can_be_changed_without_a_release(self):
+        """`extra_fields` exists so a figure can move without a migration, and
+        the three the letter quotes were reachable from neither the sheet nor
+        the form -- so a quarter on a different plan would have printed 45 TC
+        calls and 60% PC regardless."""
+        from pms.views.warning_letters import HEADER_MAP, ADVISORY_SHEET_FIELDS
+        from pms.warning_letter import ADVISORY_DEFAULTS, advisory_values
+
+        for key in ADVISORY_DEFAULTS:
+            self.assertIn(key, ADVISORY_SHEET_FIELDS, key)
+            self.assertIn(key, set(HEADER_MAP.values()), key)
+
+        v = advisory_values({'min_hours': '9', 'tc_calls': '50', 'pc_percent': '65%'})
+        self.assertEqual((v['min_hours'], v['tc_calls'], v['pc_percent']),
+                         ('9', '50', '65%'))
+
+    def test_a_moved_standard_is_what_the_actual_is_compared_against(self):
+        """'your TC is 32 against 50' -- this letter's plan, not the default."""
+        from pms.warning_letter import advisory_values, advisory_concern_actuals
+        _, tc_pc, _, _ = advisory_concern_actuals(advisory_values({
+            'tc_calls': '50', 'pc_percent': '65%',
+            'actual_tc': '32 calls', 'actual_pc': '41%'}))
+        self.assertIn('32 calls against 50', tc_pc)
+        self.assertIn('41% against 65%', tc_pc)
+        self.assertNotIn('45', tc_pc)

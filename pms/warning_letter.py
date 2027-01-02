@@ -267,7 +267,12 @@ def generate_warning_letter_pdf(employee_name, employee_code, designation='', de
         buffer, pagesize=A4,
         leftMargin=0.72 * inch, rightMargin=0.72 * inch,
         topMargin=0.5 * inch, bottomMargin=0.5 * inch,
-        title=f"Warning Letter - {employee_name}", author='APIS India Limited',
+        # The advisory is titled for what it is: this string is what a PDF
+        # reader shows in its tab and what a file manager indexes, so calling
+        # it a warning contradicts the letter on the page.
+        title=("Sales Performance Advisory - " if warning_type == 'sales_advisory'
+               else "Warning Letter - ") + str(employee_name or ''),
+        author='APIS India Limited',
     )
 
     ed = emp_details or {}
