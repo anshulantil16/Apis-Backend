@@ -462,3 +462,173 @@ class TheSignatoryTitleFollowsTheChannel(TestCase):
             right = stars.TITLE_CENTRE_X + width / 2
             self.assertGreaterEqual(left, 2150, title)
             self.assertLessEqual(right, 2620, title)
+
+
+class TheAdvisoryStatesWhatThePersonActuallyDid(TestCase):
+    """The four concern bullets can carry this person's own figures.
+
+    The standards ("below the minimum requirement of 8 hours") were always
+    printed. What was missing was what THEY did, which is the half that makes
+    the letter about them. Asked for on 02-01-2027.
+
+    The rule that matters: a figure nobody supplied is never printed. "0 hours"
+    or an empty bracket in a letter about somebody's performance is a
+    statement, and a wrong one.
+    """
+
+    FULL = {'actual_hours': '5.4 hours', 'actual_tc': '32 calls', 'actual_pc': '41%',
+            'actual_aop': '68%',
+            'actual_compliance': 'Daily reports filed late in 6 of 12 weeks.'}
+
+    def bullets(self, extra):
+        v = wl.advisory_values(extra)
+        return [re.sub(r'<[^>]+>', '', t)
+                for kind, t in wl.advisory_blocks(v) if kind == 'bullet']
+
+    def test_each_figure_supplied_is_printed_after_its_standard(self):
+        text = ' '.join(self.bullets(self.FULL))
+        self.assertIn('minimum requirement of 8 hours per day.', text)
+        self.assertIn('Your average market working hours are 5.4 hours per day.', text)
+        self.assertIn('your TC is 32 calls against 45', text)
+        self.assertIn('your PC is 41% against 60%', text)
+        self.assertIn('Your secondary sales achievement is 68%', text)
+        self.assertIn('Daily reports filed late in 6 of 12 weeks.', text)
+
+    def test_a_figure_nobody_gave_is_not_printed_at_all(self):
+        plain = self.bullets({})
+        self.assertEqual(
+            plain[0],
+            'Average market working hours below the minimum requirement of 8 hours per day.')
+        joined = ' '.join(plain).lower()
+        for leak in ('your average', 'your tc', 'your pc', 'secondary sales achievement is'):
+            self.assertNotIn(leak, joined)
+
+    def test_tc_and_pc_are_independent_within_one_bullet(self):
+        """One bullet, two numbers. A letter holding PC and not TC must say so
+        rather than inventing a TC figure or dropping the PC one."""
+        only_pc = ' '.join(self.bullets({'actual_pc': '52%'}))
+        self.assertIn('your PC is 52% against 60%', only_pc)
+        self.assertNotIn('your TC', only_pc)
+
+        only_tc = ' '.join(self.bullets({'actual_tc': '30 calls'}))
+        self.assertIn('your TC is 30 calls against 45', only_tc)
+        self.assertNotIn('your PC', only_tc)
+
+    def test_the_actuals_are_measured_against_this_letters_own_standards(self):
+        """A letter that raises the TC standard must compare against the raised
+        one, not against the default."""
+        text = ' '.join(self.bullets({'actual_tc': '40 calls', 'tc_calls': '50'}))
+        self.assertIn('your TC is 40 calls against 50', text)
+
+    def test_the_figures_reach_the_email_as_well_as_the_pdf(self):
+        html = wl._advisory_email_html('Mr Saurabh Awasthi', self.FULL)
+        self.assertIn('5.4 hours', html)
+        self.assertIn('32 calls', html)
+        self.assertIn('68%', html)
+        self.assertIn('Daily reports filed late', html)
+
+
+class TheAdvisorySubjectNamesTheCodeAndZone(TestCase):
+    """'Sales Performance Advisory & Expectations Letter -SL00123 (North)'.
+
+    People & Culture's own format. The warnings' "Private & Confidential"
+    subject is wrong for it — this is not a disciplinary notice.
+    """
+
+    def test_it_carries_the_employee_code_and_the_zone(self):
+        self.assertEqual(
+            wl.advisory_subject('SL00123', 'North'),
+            'Sales Performance Advisory & Expectations Letter -SL00123 (North)')
+
+    def test_a_missing_zone_leaves_no_empty_bracket(self):
+        self.assertEqual(wl.advisory_subject('SL00123', ''),
+                         'Sales Performance Advisory & Expectations Letter -SL00123')
+
+    def test_a_missing_code_leaves_no_dangling_dash(self):
+        self.assertEqual(wl.advisory_subject('', 'North'),
+                         'Sales Performance Advisory & Expectations Letter (North)')
+        self.assertEqual(wl.advisory_subject('', ''),
+                         'Sales Performance Advisory & Expectations Letter')
+
+    def test_the_advisory_mail_uses_it_and_the_warnings_do_not(self):
+        mail.outbox = []
+        wl.send_warning_letter_email(
+            'saurabh@apisindia.com', 'Saurabh Awasthi', io.BytesIO(b'%PDF-1.4 '),
+            'Sales Performance Advisory & Expectations Letter',
+            warning_type='sales_advisory', employee_code='SL00123',
+            extra_fields={'zone': 'North'})
+        self.assertEqual(
+            mail.outbox[0].subject,
+            'Sales Performance Advisory & Expectations Letter -SL00123 (North)')
+
+        mail.outbox = []
+        wl.send_warning_letter_email(
+            'rahul@apisindia.com', 'Rahul Sharma', io.BytesIO(b'%PDF-1.4 '),
+            'First Written Warning', warning_type='first', employee_code='EMP001')
+        self.assertIn('Private & Confidential', mail.outbox[0].subject)
+        self.assertNotIn('EMP001', mail.outbox[0].subject)
+
+
+class TheTemplateAsksOnlyForWhatTheLetterUses(TestCase):
+    """Two templates, each carrying that letter's own columns.
+
+    One sheet served both for a release and was reported as "a lot of things
+    ... which is confusion" on 02-01-2027: thirty-odd columns, two thirds of
+    them blank on any given row, and four of them — Function, Grade, Cadre,
+    Date of Joining — collected, stored and printed by NOTHING.
+    """
+
+    def columns(self, advisory=False):
+        from rest_framework.request import Request
+        from rest_framework.test import APIRequestFactory
+
+        import openpyxl
+
+        from pms.views.warning_letters import WarningLetterTemplateView
+
+        url = '/x/?type=sales_advisory' if advisory else '/x/'
+        resp = WarningLetterTemplateView().get(Request(APIRequestFactory().get(url)))
+        self.assertEqual(resp.status_code, 200)
+        wb = openpyxl.load_workbook(io.BytesIO(resp.content))
+        return [c.value for c in wb.worksheets[0][1]]
+
+    def test_every_column_printed_is_one_the_upload_understands(self):
+        """A renamed column does not fail — it silently stops feeding the
+        letter, which generates anyway, just without that figure."""
+        from pms.views.warning_letters import HEADER_MAP
+
+        for advisory in (False, True):
+            for col in self.columns(advisory):
+                key = str(col).strip().lower().replace('*', '').strip()
+                self.assertIn(key, HEADER_MAP,
+                              f'template column {col!r} is not in HEADER_MAP')
+
+    def test_the_advisory_sheet_asks_for_its_figures_and_no_incident(self):
+        cols = [str(c).lower() for c in self.columns(advisory=True)]
+        for wanted in ('zone', 'avg hours worked', 'tc achieved', 'pc achieved',
+                       'aop achieved', 'compliance remark'):
+            self.assertIn(wanted, cols)
+        for absent in ('incident date', 'incident description', 'response due (days)',
+                       'previous warning reference'):
+            self.assertNotIn(absent, cols)
+
+    def test_the_warning_sheet_keeps_its_incident_columns_and_no_figures(self):
+        cols = [str(c).lower() for c in self.columns()]
+        for wanted in ('incident date', 'incident description', 'response due (days)'):
+            self.assertIn(wanted, cols)
+        for absent in ('zone', 'avg hours worked', 'aop achieved'):
+            self.assertNotIn(absent, cols)
+
+    def test_the_four_columns_nothing_ever_printed_are_gone_from_both(self):
+        for advisory in (False, True):
+            cols = [str(c).lower() for c in self.columns(advisory)]
+            for dead in ('function', 'grade', 'cadre', 'date of joining'):
+                self.assertNotIn(dead, cols)
+
+    def test_an_older_sheet_still_uploads(self):
+        """Those four are gone from the template but still understood, so a
+        sheet filled in before today is not rejected."""
+        from pms.views.warning_letters import HEADER_MAP
+
+        for old in ('function', 'grade', 'cadre', 'date of joining'):
+            self.assertIn(old, HEADER_MAP)

@@ -142,7 +142,8 @@ def _generate_and_maybe_send(w, send_email, mail_conn=None):
                                   w.type_label, w.id, connection=mail_conn,
                                   filename=_warning_filename(w), cc=cc,
                                   warning_type=w.warning_type, salutation=w.salutation,
-                                  extra_fields=w.extra_fields)
+                                  extra_fields=w.extra_fields,
+                                  employee_code=w.employee_code)
         w.status = 'sent'
         w.email_sent = True
         w.email_sent_at = timezone.now()
@@ -207,6 +208,7 @@ def _process_warning_batch(rows, batch_id, send_emails):
                     remarks=r['remarks'],
                     email_address=r['email'],
                     cc_emails=r['cc_emails'],
+                    extra_fields=r.get('extra_fields') or {},
                     batch_id=batch_id, status='pending',
                 )
                 generated, emailed, err = _generate_and_maybe_send(w, send_emails, mail_conn)
@@ -262,62 +264,154 @@ def _process_warning_batch(rows, batch_id, send_emails):
         connections.close_all()
 
 
+# Sheet heading (lower-cased, '*' stripped) -> the field it feeds. At module
+# scope so a test can prove every column the template prints is one the
+# upload understands: a renamed column otherwise stops feeding the letter
+# in silence, and the letter still generates, just without that figure.
+HEADER_MAP = {
+    'sr no': 'sr_no', 'employee id': 'employee_id',
+    'title (mr./ms.)': 'salutation', 'title': 'salutation',
+    'employee name': 'name', 'email': 'email',
+    'cc emails': 'cc_emails', 'cc': 'cc_emails',
+    'designation': 'designation', 'department': 'department', 'function': 'function',
+    'grade': 'grade', 'cadre': 'cadre',
+    'date of joining': 'date_of_joining', 'work location': 'work_location',
+    'reporting manager': 'reporting_manager',
+    'warning type': 'warning_type', 'subject': 'subject',
+    'incident date': 'incident_date', 'incident description': 'incident_description',
+    'previous warning reference': 'previous_warning_ref',
+    'corrective action': 'corrective_action',
+    'response due (days)': 'response_due_days', 'response due days': 'response_due_days',
+    'letter date': 'letter_date', 'issued by': 'issued_by',
+    'issued by designation': 'issued_by_designation', 'remarks': 'remarks',
+    # Sales Performance Advisory. Everything here lands in
+    # extra_fields, the column that exists so a figure can change
+    # without a migration.
+    'zone': 'zone', 'review period': 'review_period',
+    'improvement period': 'improvement_period',
+    'avg hours worked': 'actual_hours', 'average hours worked': 'actual_hours',
+    'tc achieved': 'actual_tc', 'pc achieved': 'actual_pc',
+    'aop achieved': 'actual_aop', 'compliance remark': 'actual_compliance',
+}
+
+# The advisory's own fields, which live in extra_fields -- the column that
+# exists so a figure can change without a migration. One tuple read by the
+# sheet upload and the single-letter form alike, so the two cannot collect
+# different things.
+ADVISORY_SHEET_FIELDS = ('zone', 'review_period', 'improvement_period',
+                         'actual_hours', 'actual_tc', 'actual_pc', 'actual_aop',
+                         'actual_compliance')
+
+# Columns every letter needs, whatever kind it is.
+_TPL_COMMON = ['SR NO', 'Employee ID *', 'Title (Mr./Ms.)', 'Employee Name *', 'Email *',
+               'CC Emails', 'Designation', 'Department']
+
+# What a disciplinary warning needs: the incident and what follows from it.
+_TPL_WARNING = ['Work Location', 'Reporting Manager', 'Warning Type *', 'Subject',
+                'Incident Date', 'Incident Description', 'Previous Warning Reference',
+                'Corrective Action', 'Response Due (Days)', 'Issued By',
+                'Issued By Designation', 'Letter Date', 'Remarks']
+
+# What the Sales Performance Advisory needs: the zone (it is in the subject
+# line), the two periods, and this person's figures against the four standards.
+# It shares none of the incident columns -- there is no incident.
+_TPL_ADVISORY = ['Zone', 'Work Location', 'Reporting Manager', 'Warning Type *',
+                 'Review Period', 'Improvement Period', 'Avg Hours Worked',
+                 'TC Achieved', 'PC Achieved', 'AOP Achieved', 'Compliance Remark',
+                 'Letter Date']
+
+
 class WarningLetterTemplateView(SessionRequiredAPIView):
-    """Excel template for bulk warning letters."""
+    """Excel template for bulk letters, with only the columns that kind uses.
+
+    `?type=sales_advisory` gives the advisory's sheet; anything else gives the
+    warning sheet. One template carrying both would be thirty-odd columns and
+    two thirds of them blank on any given row, which is how a sheet stops
+    being filled in properly -- reported as "a lot of things ... which is
+    confusion" on 02-01-2027.
+
+    Four columns went altogether in the same pass -- Function, Grade, Cadre and
+    Date of Joining. They were collected, stored and **printed by nothing**, so
+    every one of them was a question asked of HR for no reason. The uploader
+    still understands them, so a sheet filled in before today still loads.
+    """
 
     def get(self, request):
         from django.http import HttpResponse
         from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
+        advisory = str(request.query_params.get('type') or '').strip().lower() in (
+            'sales_advisory', 'sales advisory', 'advisory')
+        headers = _TPL_COMMON + (_TPL_ADVISORY if advisory else _TPL_WARNING)
+
         wb = openpyxl.Workbook()
         ws = wb.active
-        ws.title = 'Warning Letters'
-        headers = [
-            'SR NO', 'Employee ID *', 'Title (Mr./Ms.)', 'Employee Name *', 'Email *',
-            'CC Emails', 'Designation', 'Department', 'Function', 'Grade', 'Cadre',
-            'Date of Joining', 'Work Location', 'Reporting Manager',
-            'Warning Type *', 'Subject', 'Incident Date', 'Incident Description',
-            'Previous Warning Reference', 'Corrective Action', 'Response Due (Days)',
-            'Letter Date', 'Issued By', 'Issued By Designation', 'Remarks',
-        ]
-        hf = PatternFill(start_color='C00000', end_color='C00000', fill_type='solid')
-        hf_yellow = PatternFill(start_color='FFEB9C', end_color='FFEB9C', fill_type='solid')
+        ws.title = 'Sales Advisory' if advisory else 'Warning Letters'
+
+        hf = PatternFill(start_color='1F4E79' if advisory else 'C00000',
+                         end_color='1F4E79' if advisory else 'C00000', fill_type='solid')
+        hf_soft = PatternFill(start_color='DDEBF7' if advisory else 'FFEB9C',
+                              end_color='DDEBF7' if advisory else 'FFEB9C', fill_type='solid')
         border = Border(left=Side(style='thin'), right=Side(style='thin'),
                         top=Side(style='thin'), bottom=Side(style='thin'))
         for ci, h in enumerate(headers, 1):
             c = ws.cell(row=1, column=ci, value=h)
             required = '*' in h
-            c.fill = hf if required else hf_yellow
+            c.fill = hf if required else hf_soft
             c.font = Font(color='FFFFFF' if required else '000000', bold=True, size=10)
             c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
             c.border = border
 
-        samples = [
-            {'SR NO': 1, 'Employee ID *': 'EMP001', 'Title (Mr./Ms.)': 'Mr.',
-             'Employee Name *': 'Rahul Sharma', 'Email *': 'rahul.sharma@apis.com',
-             'CC Emails': 'manager@apis.com, hr@apis.com',
-             'Designation': 'Sales Officer', 'Department': 'Sales', 'Function': 'Field Sales',
-             'Grade': 'G4', 'Cadre': 'O2', 'Date of Joining': '01/06/2019',
-             'Work Location': 'Delhi HO', 'Reporting Manager': 'Suresh Patel',
-             'Warning Type *': 'First Written Warning', 'Subject': 'Habitual Late Attendance',
-             'Incident Date': '12/05/2026',
-             'Incident Description': 'Reported late on 5 occasions during April 2026 without prior intimation.',
-             'Previous Warning Reference': '', 'Corrective Action': 'Report by 9:30 AM daily.',
-             'Response Due (Days)': '', 'Letter Date': '2026-08-04',
-             'Issued By': '', 'Issued By Designation': '', 'Remarks': ''},
-            {'SR NO': 2, 'Employee ID *': 'EMP002', 'Title (Mr./Ms.)': 'Ms.',
-             'Employee Name *': 'Priya Singh', 'Email *': 'priya.singh@apis.com',
-             'CC Emails': '',
-             'Designation': 'Executive', 'Department': 'Operations', 'Function': 'Operations',
-             'Grade': 'G3', 'Cadre': 'O1', 'Date of Joining': '15/03/2021',
-             'Work Location': 'Mumbai', 'Reporting Manager': 'Anita Desai',
-             'Warning Type *': 'Show Cause Notice', 'Subject': 'Unauthorised Absence',
-             'Incident Date': '01/07/2026',
-             'Incident Description': 'Absent from duty from 1 July to 10 July 2026 without approved leave.',
-             'Previous Warning Reference': '', 'Corrective Action': '',
-             'Response Due (Days)': 3, 'Letter Date': '2026-08-04',
-             'Issued By': '', 'Issued By Designation': '', 'Remarks': ''},
-        ]
+        if advisory:
+            samples = [
+                {'SR NO': 1, 'Employee ID *': 'SL00123', 'Title (Mr./Ms.)': 'Mr.',
+                 'Employee Name *': 'Saurabh Awasthi',
+                 'Email *': 'saurabh.awasthi@apisindia.com', 'CC Emails': '',
+                 'Designation': 'Sales Officer', 'Department': 'Sales', 'Zone': 'North',
+                 'Work Location': 'Lucknow', 'Reporting Manager': 'Suresh Patel',
+                 'Warning Type *': 'Sales Performance Advisory',
+                 'Review Period': 'Q1', 'Improvement Period': 'Q2 (July-September 2026)',
+                 'Avg Hours Worked': '5.4 hours', 'TC Achieved': '32 calls',
+                 'PC Achieved': '41%', 'AOP Achieved': '68%',
+                 'Compliance Remark': 'Daily reports filed late in 6 of 12 weeks.',
+                 'Letter Date': ''},
+                {'SR NO': 2, 'Employee ID *': 'SL00456', 'Title (Mr./Ms.)': 'Mr.',
+                 'Employee Name *': 'Gouri Shankar',
+                 'Email *': 'gouri.shankar@apisindia.com', 'CC Emails': '',
+                 'Designation': 'Sales Officer', 'Department': 'Sales', 'Zone': 'East',
+                 'Work Location': 'Patna', 'Reporting Manager': 'Anita Desai',
+                 'Warning Type *': 'Sales Performance Advisory',
+                 'Review Period': 'Q1', 'Improvement Period': 'Q2 (July-September 2026)',
+                 'Avg Hours Worked': '6 hours 10 minutes', 'TC Achieved': '', 'PC Achieved': '52%',
+                 'AOP Achieved': '', 'Compliance Remark': '', 'Letter Date': ''},
+            ]
+        else:
+            samples = [
+                {'SR NO': 1, 'Employee ID *': 'EMP001', 'Title (Mr./Ms.)': 'Mr.',
+                 'Employee Name *': 'Rahul Sharma', 'Email *': 'rahul.sharma@apisindia.com',
+                 'CC Emails': 'manager@apisindia.com', 'Designation': 'Sales Officer',
+                 'Department': 'Sales', 'Work Location': 'Delhi HO',
+                 'Reporting Manager': 'Suresh Patel',
+                 'Warning Type *': 'First Written Warning',
+                 'Subject': 'Habitual Late Attendance', 'Incident Date': '12/05/2026',
+                 'Incident Description': 'Reported late on 5 occasions during April 2026 '
+                                         'without prior intimation.',
+                 'Previous Warning Reference': '',
+                 'Corrective Action': 'Report by 9:30 AM daily.',
+                 'Response Due (Days)': '', 'Issued By': '', 'Issued By Designation': '',
+                 'Letter Date': '', 'Remarks': ''},
+                {'SR NO': 2, 'Employee ID *': 'EMP002', 'Title (Mr./Ms.)': 'Ms.',
+                 'Employee Name *': 'Priya Singh', 'Email *': 'priya.singh@apisindia.com',
+                 'CC Emails': '', 'Designation': 'Executive', 'Department': 'Operations',
+                 'Work Location': 'Mumbai', 'Reporting Manager': 'Anita Desai',
+                 'Warning Type *': 'Show Cause Notice', 'Subject': 'Unauthorised Absence',
+                 'Incident Date': '01/07/2026',
+                 'Incident Description': 'Absent from duty from 1 July to 10 July 2026 '
+                                         'without approved leave.',
+                 'Previous Warning Reference': '', 'Corrective Action': '',
+                 'Response Due (Days)': 3, 'Issued By': '', 'Issued By Designation': '',
+                 'Letter Date': '', 'Remarks': ''},
+            ]
         for ri, d in enumerate(samples, 2):
             for ci, h in enumerate(headers, 1):
                 c = ws.cell(row=ri, column=ci, value=d.get(h, ''))
@@ -326,24 +420,59 @@ class WarningLetterTemplateView(SessionRequiredAPIView):
         for i in range(1, len(headers) + 1):
             ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = 22
 
-        # Reference sheet so HR knows exactly what "Warning Type" accepts.
-        ref = wb.create_sheet('Warning Types')
-        ref.append(['Accepted "Warning Type *" values'])
+        ref = wb.create_sheet('How to fill this in')
+        ref.append(['Column', 'What to put'])
         ref['A1'].font = Font(bold=True, size=11)
-        for label in ['Verbal Warning', 'First Written Warning', 'Second Written Warning',
-                      'Final Warning', 'Show Cause Notice']:
-            ref.append([label])
-        ref.append([])
-        ref.append(['Any other text is used as-is as the letter heading.'])
-        ref.append([])
-        ref.append(['CC Emails: separate multiple addresses with a comma.'])
-        ref.column_dimensions['A'].width = 52
+        ref['B1'].font = Font(bold=True, size=11)
+        if advisory:
+            rows = [
+                ['Warning Type *', 'Leave it as "Sales Performance Advisory" on every row. '
+                                   'It is what selects this letter.'],
+                ['Zone', 'Printed in the mail subject: "Sales Performance Advisory & '
+                         'Expectations Letter -SL00123 (North)".'],
+                ['Review Period', 'The quarter being reviewed. Blank means Q1.'],
+                ['Improvement Period', 'The quarter ahead. Blank means Q2 (July-September 2026).'],
+                ['Avg Hours Worked', 'This person\'s actual daily average, written as you want '
+                                     'it read - "5.4 hours", "5 hours 24 minutes". '
+                                     '**Blank prints nothing** and the bullet simply states '
+                                     'the standard.'],
+                ['TC Achieved', 'Actual tour coverage, e.g. "32 calls". Blank prints nothing.'],
+                ['PC Achieved', 'Actual productive calls, e.g. "41%". Blank prints nothing.'],
+                ['AOP Achieved', 'Actual secondary sales against target, e.g. "68%". '
+                                 'Blank prints nothing.'],
+                ['Compliance Remark', 'One sentence on reporting or market discipline, added '
+                                      'to the fourth bullet word for word. Blank prints '
+                                      'nothing.'],
+                ['Letter Date', 'Blank means today.'],
+                ['CC Emails', 'Separate several addresses with a comma.'],
+            ]
+        else:
+            rows = [
+                ['Warning Type *', 'Verbal Warning / First Written Warning / Second Written '
+                                   'Warning / Final Warning / Show Cause Notice. Any other '
+                                   'text is used as the letter heading as typed.'],
+                ['Incident Date', 'Day-first, e.g. 12/05/2026. Free text is kept as typed.'],
+                ['Response Due (Days)', 'Show Cause Notices only. Blank for the rest.'],
+                ['Issued By', 'Blank signs it with the standard signatory.'],
+                ['Letter Date', 'Blank means today.'],
+                ['CC Emails', 'Separate several addresses with a comma.'],
+            ]
+        for row in rows:
+            ref.append(row)
+        ref.column_dimensions['A'].width = 24
+        ref.column_dimensions['B'].width = 86
+        for r in ref.iter_rows(min_row=2):
+            r[1].alignment = Alignment(wrap_text=True, vertical='top')
 
         buf = io.BytesIO()
         wb.save(buf)
         buf.seek(0)
-        resp = HttpResponse(buf.read(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-        resp['Content-Disposition'] = 'attachment; filename="WarningLetter_Template.xlsx"'
+        name = ('SalesPerformanceAdvisory_Template.xlsx' if advisory
+                else 'WarningLetter_Template.xlsx')
+        resp = HttpResponse(
+            buf.read(),
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        resp['Content-Disposition'] = f'attachment; filename="{name}"'
         return resp
 
 
@@ -420,6 +549,10 @@ class WarningLetterCreateView(SessionRequiredAPIView):
             remarks=str(d.get('remarks') or '').strip(),
             email_address=email,
             cc_emails=', '.join(_split_emails(d.get('cc_emails'))),
+            # Same rule as the upload: only what was actually filled in is
+            # stored, so a blank box states no figure rather than storing ''.
+            extra_fields={k: str(d.get(k) or '').strip()
+                          for k in ADVISORY_SHEET_FIELDS if str(d.get(k) or '').strip()},
             batch_id='', status='pending',
         )
 
@@ -467,23 +600,6 @@ class WarningLetterUploadView(SessionRequiredAPIView):
         except Exception as e:
             return Response({'error': f'Cannot read file: {str(e)}'}, status=400)
 
-        HEADER_MAP = {
-            'sr no': 'sr_no', 'employee id': 'employee_id',
-            'title (mr./ms.)': 'salutation', 'title': 'salutation',
-            'employee name': 'name', 'email': 'email',
-            'cc emails': 'cc_emails', 'cc': 'cc_emails',
-            'designation': 'designation', 'department': 'department', 'function': 'function',
-            'grade': 'grade', 'cadre': 'cadre',
-            'date of joining': 'date_of_joining', 'work location': 'work_location',
-            'reporting manager': 'reporting_manager',
-            'warning type': 'warning_type', 'subject': 'subject',
-            'incident date': 'incident_date', 'incident description': 'incident_description',
-            'previous warning reference': 'previous_warning_ref',
-            'corrective action': 'corrective_action',
-            'response due (days)': 'response_due_days', 'response due days': 'response_due_days',
-            'letter date': 'letter_date', 'issued by': 'issued_by',
-            'issued by designation': 'issued_by_designation', 'remarks': 'remarks',
-        }
         header_row = next(ws.iter_rows(min_row=1, max_row=1, values_only=True))
         # Raw header text as typed in the sheet — kept separately from col_map
         # (which stores our internal field names) so an error message can show
@@ -574,7 +690,9 @@ class WarningLetterUploadView(SessionRequiredAPIView):
             if not email:
                 missing_email_rows.append(row_idx)
             desc = s_val(row, 'incident_description')
-            if not desc:
+            # The advisory has no incident to describe, so the "reads
+            # generically" warning is not about it and would fire on every row.
+            if not desc and wtype != 'sales_advisory':
                 no_detail_rows.append(row_idx)
 
             try:
@@ -604,6 +722,11 @@ class WarningLetterUploadView(SessionRequiredAPIView):
                 'issued_by': s_val(row, 'issued_by'),
                 'issued_by_designation': s_val(row, 'issued_by_designation'),
                 'remarks': s_val(row, 'remarks'),
+                # Only non-blank values are carried, so a column left out of
+                # the sheet and a column left empty mean the same thing: use
+                # the standard, and state no actual.
+                'extra_fields': {k: s_val(row, k) for k in ADVISORY_SHEET_FIELDS
+                                 if s_val(row, k)},
             })
 
         if not rows:

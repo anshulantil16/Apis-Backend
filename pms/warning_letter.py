@@ -93,15 +93,69 @@ ADVISORY_DEFAULTS = {
     'pc_percent': '60%',
 }
 
+# What this person actually did, against each of the four standards above.
+# Unlike the standards these have NO default and no fallback: an absent figure
+# prints nothing at all. A letter about somebody's performance must never
+# carry a number nobody supplied, and "0" is a real and damning reading.
+ADVISORY_ACTUALS = ('actual_hours', 'actual_tc', 'actual_pc', 'actual_aop',
+                    'actual_compliance')
+
 
 def advisory_values(extra=None):
-    """The five advisory figures, each falling back to the first letter's."""
+    """The advisory's standards and this person's actuals against them.
+
+    The standards fall back to the first letter's figures. The actuals fall
+    back to nothing, which is the whole difference between the two: a standard
+    left blank means "the usual one", an actual left blank means "we are not
+    stating one".
+    """
     extra = extra or {}
     out = {}
     for key, fallback in ADVISORY_DEFAULTS.items():
         value = str(extra.get(key) or '').strip()
         out[key] = _esc(value) if value else fallback
+    for key in ADVISORY_ACTUALS:
+        value = str(extra.get(key) or '').strip()
+        out[key] = _esc(value) if value else ''
     return out
+
+
+def _concern(standard, actual):
+    """A concern bullet, with the person's own figure after it if there is one.
+
+    The sentence naming the standard is always printed; the sentence naming
+    what they did is printed only when somebody supplied it. Keeping them as
+    two sentences rather than one rewritten sentence is what lets the same
+    bullet serve a letter that states a figure and a letter that does not.
+    """
+    return f'{standard} {actual}'.strip() if actual else standard
+
+
+def advisory_concern_actuals(v):
+    """The four 'what you actually did' sentences, '' where nothing was given.
+
+    Spelled out here rather than inline in the block list so the wording of a
+    figure about somebody's performance is in one readable place. The TC and PC
+    figures are one bullet but two independent numbers, so either can be stated
+    on its own -- a letter that has TC and not PC should say so, not invent PC.
+    """
+    hours = (f"Your average market working hours are {v['actual_hours']} per day."
+             if v['actual_hours'] else '')
+
+    tc_pc = ''
+    tc = (f"your TC is {v['actual_tc']} against {v['tc_calls']}"
+          if v['actual_tc'] else '')
+    pc = (f"your PC is {v['actual_pc']} against {v['pc_percent']}"
+          if v['actual_pc'] else '')
+    if tc and pc:
+        tc_pc = f'Against the approved plan, {tc} and {pc}.'
+    elif tc or pc:
+        tc_pc = f'Against the approved plan, {tc or pc}.'
+
+    aop = (f"Your secondary sales achievement is {v['actual_aop']} against the "
+           "assigned target." if v['actual_aop'] else '')
+
+    return hours, tc_pc, aop, v['actual_compliance']
 
 
 def advisory_blocks(values):
@@ -113,6 +167,7 @@ def advisory_blocks(values):
     drift apart, and two copies of a paragraph always eventually do.
     """
     v = values
+    hours_actual, tcpc_actual, aop_actual, compliance_actual = advisory_concern_actuals(v)
     return [
         ('p', f"It has been observed that your {v['review_period']} performance and adherence to "
               "the Company&rsquo;s sales operating standards have not met the expected "
@@ -120,13 +175,14 @@ def advisory_blocks(values):
               "consistently follow the Company&rsquo;s systems, processes &amp; performance "
               "standards."),
         ('p', 'The key areas of concern are:'),
-        ('bullet', f"Average market working hours below the minimum requirement of "
-                   f"{v['min_hours']} hours per day."),
-        ('bullet', 'Non-adherence to the approved Tour Coverage (TC) and Productive Calls (PC) '
-                   'plan.'),
-        ('bullet', 'Under-achievement of assigned Secondary Sales (AOP) targets.'),
-        ('bullet', 'Inconsistent compliance with sales reporting, market discipline and '
-                   'operating guidelines.'),
+        ('bullet', _concern(f"Average market working hours below the minimum requirement of "
+                            f"{v['min_hours']} hours per day.", hours_actual)),
+        ('bullet', _concern('Non-adherence to the approved Tour Coverage (TC) and Productive '
+                            'Calls (PC) plan.', tcpc_actual)),
+        ('bullet', _concern('Under-achievement of assigned Secondary Sales (AOP) targets.',
+                            aop_actual)),
+        ('bullet', _concern('Inconsistent compliance with sales reporting, market discipline '
+                            'and operating guidelines.', compliance_actual)),
         ('p', 'You are hereby advised to take immediate corrective action and ensure the '
               'following:'),
         ('bullet', f"Maintain a minimum of {v['min_hours']} productive market working hours every "
@@ -455,9 +511,28 @@ def _advisory_email_html(greeting, extra_fields):
 """
 
 
+ADVISORY_SUBJECT = 'Sales Performance Advisory & Expectations Letter'
+
+
+def advisory_subject(employee_code='', zone=''):
+    """'Sales Performance Advisory & Expectations Letter -SL00123 (North)'.
+
+    People & Culture's own format, including the dash with no space after it.
+    Either identifier can be missing and the subject still reads properly --
+    an empty bracket or a trailing dash in a subject line looks like the mail
+    was generated badly, which is the wrong first impression for this letter.
+    """
+    code = str(employee_code or '').strip()
+    z = str(zone or '').strip()
+    tail = ' '.join(part for part in (f'-{code}' if code else '',
+                                      f'({z})' if z else '') if part)
+    return f'{ADVISORY_SUBJECT} {tail}'.strip()
+
+
 def send_warning_letter_email(employee_email, employee_name, pdf_buffer, heading,
                               warning_letter_id=None, connection=None, filename=None,
-                              cc=None, warning_type='', salutation='', extra_fields=None):
+                              cc=None, warning_type='', salutation='', extra_fields=None,
+                              employee_code=''):
     """Email the warning letter PDF.
 
     From = the HR account (WARNING_LETTER_/OFFER_LETTER_ email settings), To =
@@ -473,7 +548,13 @@ def send_warning_letter_email(employee_email, employee_name, pdf_buffer, heading
 
     safe_name = _hesc(employee_name or 'Employee')
     safe_heading = _hesc(heading or 'Warning Letter')
-    subject = f"APIS India — {safe_heading} (Private & Confidential)"
+    # The advisory carries People & Culture's own subject, naming the person's
+    # code and zone. It is not a disciplinary notice and must not arrive
+    # wearing the "Private & Confidential" subject the warnings use.
+    if warning_type == 'sales_advisory':
+        subject = advisory_subject(employee_code, (extra_fields or {}).get('zone'))
+    else:
+        subject = f"APIS India — {safe_heading} (Private & Confidential)"
 
     # "Dear Mr Saurabh Awasthi," — the title is dropped rather than guessed
     # when nobody supplied one. A guessed title is wrong in writing, from the

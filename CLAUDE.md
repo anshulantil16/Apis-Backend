@@ -2473,7 +2473,35 @@ standards rather than an incident, and it ends by offering support.
   asserts it appears in the mail.
 - **The figures live in `extra_fields`**, the column that exists precisely so
   a number can change without a migration: `review_period`,
-  `improvement_period`, `min_hours`, `tc_calls`, `pc_percent`.
+  `improvement_period`, `min_hours`, `tc_calls`, `pc_percent`, plus `zone` and
+  the five actuals below. `ADVISORY_SHEET_FIELDS` is the one tuple the sheet
+  upload and the single-letter form both read, so the two cannot collect
+  different things.
+- **Standards have defaults; actuals have none, and that is the distinction.**
+  `ADVISORY_DEFAULTS` falls back to the first letter's figures. `ADVISORY_ACTUALS`
+  (`actual_hours`, `actual_tc`, `actual_pc`, `actual_aop`, `actual_compliance`)
+  falls back to **nothing**: a blank prints no sentence at all. A letter about
+  somebody's performance must never carry a figure nobody supplied, and `0` is
+  a real and damning reading. `advisory_concern_actuals()` writes the four
+  sentences; TC and PC share a bullet but are independent, so a letter holding
+  one states it without inventing the other, and both are compared against
+  *this letter's* standards rather than the defaults.
+- **The subject is People & Culture's own**, not the warnings'
+  "Private & Confidential" one: `advisory_subject()` gives
+  `Sales Performance Advisory & Expectations Letter -SL00123 (North)`, from the
+  employee code and `extra_fields['zone']`. Either identifier can be missing
+  and it still reads properly — an empty bracket or a dangling dash in a
+  subject line looks like a badly generated mail.
+- **Two Excel templates, not one.** `GET warning-letter/template/` gives the
+  warning sheet; `?type=sales_advisory` gives the advisory's, with the zone,
+  the two periods and the four actuals and **no incident columns** — it has no
+  incident. One sheet served both for a release and was reported as
+  confusing on 02-01-2027. The same pass dropped **Function, Grade, Cadre and
+  Date of Joining**, which were collected, stored and printed by nothing.
+  `HEADER_MAP` still understands all four, so an older filled sheet still
+  uploads, and a test proves every column either template prints is a key
+  that map knows — a renamed column does not fail, it silently stops feeding
+  the letter.
 - **The defaults are the first letter's figures, not company policy.** 45 TC
   calls, 60% PC and 8 hours are what the Q1 2026 letter said. Nothing here
   should be the reason a standard goes out of date in writing.
