@@ -13,6 +13,7 @@ What these pin down, in order of how much it would cost to get wrong:
 4. **The two copies of the advisory say the same thing** — the PDF on file and
    the mail in the inbox are built from one list.
 """
+import os
 import io
 import re
 from datetime import date
@@ -406,3 +407,58 @@ class TheGateAnswersTheShapeItsCallersTest(TestCase):
         refusal = object()
         with mock.patch.object(views, 'require_app', return_value=(None, refusal)):
             self.assertIs(views._gate(object()), refusal)
+
+
+class TheSignatoryTitleFollowsTheChannel(TestCase):
+    """The post printed under the rule differs between the two channels.
+
+    It used to be part of the artwork and read "National Sales Head" on both
+    samples. It is now erased from the template and drawn, so the two heads
+    are named by the posts they actually hold. That makes it a second thing
+    the channel decides — alongside the signature — and a wrong one is in
+    writing on a colleague's award.
+    """
+
+    def test_general_trade_is_signed_by_the_national_sales_head_for_gt(self):
+        _pdf, text = drawn_text(employee_name='Inder Kumar Kandu',
+                                month='July 2026', achievement_percent='105',
+                                channel=stars.GT)
+        self.assertIn('national sales head - gt', text)
+        self.assertNotIn('sales head - ot', text)
+
+    def test_alternate_channels_is_signed_by_the_sales_head_for_ot(self):
+        _pdf, text = drawn_text(employee_name='Dinesh Sonawane',
+                                month='July 2026', achievement_percent='104',
+                                channel=stars.ALT)
+        self.assertIn('sales head - ot', text)
+        self.assertNotIn('national sales head', text)
+
+    def test_the_two_channels_never_print_the_same_title(self):
+        self.assertNotEqual(stars.SIGNATURE_TITLES[stars.GT],
+                            stars.SIGNATURE_TITLES[stars.ALT])
+
+    def test_the_title_is_drawn_even_with_no_signature_file_to_put_above_it(self):
+        """A missing signature leaves the rule blank for a wet signature. The
+        title still has to say who is meant to sign it."""
+        _pdf, text = drawn_text(employee_name='Someone', month='July 2026',
+                                achievement_percent='101', channel=stars.GT,
+                                signature_path='/no/such/signature.png')
+        self.assertIn('national sales head - gt', text)
+
+    def test_the_longest_title_stays_inside_the_erased_patch(self):
+        """The printed title was erased as far as x=2620; the navy corner
+        swoosh begins at 2660. A title set wider than the patch would print
+        over artwork, or over the erasure's edge."""
+        from PIL import ImageFont
+
+        stars._register_fonts()
+        font = ImageFont.truetype(
+            os.path.join(stars.FONT_DIR, 'Caladea-Bold.ttf'), stars.TITLE_SIZE)
+        for title in stars.SIGNATURE_TITLES.values():
+            box = font.getbbox(title, anchor='ls')
+            width = box[2] - box[0]
+            self.assertLessEqual(width, stars.TITLE_MAX_W, title)
+            left = stars.TITLE_CENTRE_X - width / 2
+            right = stars.TITLE_CENTRE_X + width / 2
+            self.assertGreaterEqual(left, 2150, title)
+            self.assertLessEqual(right, 2620, title)

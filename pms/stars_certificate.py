@@ -76,6 +76,15 @@ SIGNATURES = {
     ALT: ('stars_sign_alt.png', 2241, 1947, 322, 205),
 }
 
+# The title printed under the rule. It was part of the artwork and read
+# "National Sales Head" on both samples; it is erased from the template and
+# drawn per channel, because the two heads hold differently-named posts.
+# Wording is People & Culture's, including the spacing around the dash.
+SIGNATURE_TITLES = {
+    GT:  'National Sales Head - GT',
+    ALT: 'Sales Head - OT',
+}
+
 # ── Artwork geometry, measured off the approved sample ──────────────────────
 TPL_W, TPL_H = 3274, 2313
 CENTRE_X = 1635                 # the artwork's own optical centre
@@ -95,6 +104,17 @@ MONTH_SIZE = 72
 MONTH_CENTRE_X = 1732           # centred on the ruled blank, 1413..2051
 MONTH_MAX_W = 600
 MONTH_COLOUR = HexColor('#3C3C3C')
+
+# The signatory's title, under the signature rule. Measured off the printed
+# "National Sales Head" before it was erased: ink 2184..2211, x 2214..2571
+# (centre 2392.5, i.e. the rule's own centre 2394), Caladea-Bold 40 setting it
+# 356px against the artwork's 358. MAX_W keeps the longest title inside the
+# erased patch, whose right edge stops short of the navy corner swoosh.
+TITLE_BASELINE = 2211
+TITLE_SIZE = 40
+TITLE_CENTRE_X = 2394
+TITLE_MAX_W = 460
+TITLE_COLOUR = HexColor('#13223C')
 
 # The citation with the percentage left out. Kept as one format string rather
 # than assembled from fragments so the whole printed sentence is readable here.
@@ -234,6 +254,12 @@ def generate_stars_certificate_pdf(employee_name, month='', achievement_percent=
     if os.path.exists(path):
         c.drawImage(ImageReader(path), px(x), at(y + h), width=px(w), height=px(h),
                     mask='auto')
+
+    # ...and the post that head holds, which differs between the two channels.
+    # Drawn even where the signature file is missing: the rule is then blank
+    # for a wet signature and the title still says who is to sign it.
+    centred(SIGNATURE_TITLES.get(channel, SIGNATURE_TITLES[GT]), FONT_BOLD,
+            TITLE_SIZE, TITLE_BASELINE, TITLE_COLOUR, TITLE_CENTRE_X, TITLE_MAX_W)
 
     c.showPage()
     c.save()

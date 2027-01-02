@@ -2402,7 +2402,7 @@ the approved artwork is the page (`assets/stars_template.jpg`, built from the
 signed-off sample with the variable slots and the National Sales Head's
 signature erased) and only four things are drawn on top:
 
-    the name     the achievement %     the month     which NSH signed
+    the name   the achievement %   the month   the signature   its title
 
 Everything else is a photograph of the approved design and cannot drift from
 it. Every geometry constant is a coordinate in the 3274×2313 artwork, measured
@@ -2447,6 +2447,13 @@ The rest:
   says who has been awarded what.
 - `extra_fields`-style wording changes: `citation` overrides the printed
   sentence outright, so a reworded certificate needs no release.
+- **The channel decides two things now, not one.** `SIGNATURE_TITLES` holds
+  the post printed under the rule — `National Sales Head - GT` for General
+  Trade, `Sales Head - OT` for Alternate Channels. It was part of the artwork
+  and read "National Sales Head" on both samples; it is erased from the
+  template (box `2150,2166..2620,2222`, fill 254 to match the other erasures)
+  and drawn per channel. The right edge stops at 2620 because the navy corner
+  swoosh begins at 2660, and a test keeps the longest title inside that patch.
 - **Which signature belongs to which channel is an assumption.**
   `stars_sign_gt.png` came from the sample showing 105% and
   `stars_sign_alt.png` from the 104% one; nobody has confirmed which head
