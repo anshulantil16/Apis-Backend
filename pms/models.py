@@ -528,6 +528,9 @@ class WarningLetter(models.Model):
         ('second',      'Second Written Warning'),
         ('final',       'Final Warning'),
         ('show_cause',  'Show Cause Notice'),
+        # Not a warning. A performance conversation with the frontline sales
+        # team, kept in this table because the flow around it is identical.
+        ('sales_advisory', 'Sales Performance Advisory & Expectations Letter'),
     ]
 
     # db_constraint=False: PMSEmployee.id is a plain int in the live DB but a
@@ -970,3 +973,104 @@ class PoMailLog(models.Model):
 
     class Meta:
         ordering = ['-sent_at']
+
+
+class StarsCertificate(models.Model):
+    """One S.T.A.R.S Award certificate — 'Strive to Achieve Record Sales'.
+
+    Fourth Letters Generator table, beside OfferLetter (appraisal),
+    WarningLetter (disciplinary) and ArrearsLetter. Separate for the same
+    reason those are: it carries an achievement percentage, a month and a
+    channel, and mixing a monthly sales award into appraisal history would
+    put it in the appraisal ZIP export.
+
+    Standalone — the winner's details come from the form or the uploaded
+    sheet, exactly as the warning letters do. There is no FK to PMSEmployee
+    because most of the sales force this is awarded to is identified by the
+    code on the sales sheet rather than by a PMS row.
+    """
+    from .stars_certificate import CHANNEL_CHOICES as _CHANNEL_CHOICES
+
+    CHANNEL_CHOICES = _CHANNEL_CHOICES
+
+    employee_code   = models.CharField(max_length=50, blank=True, db_index=True)
+    employee_name   = models.CharField(max_length=200, blank=True)
+    # Mr. / Ms. — used in the mail's "Dear Mr. Gouri Shankar," only. The
+    # certificate itself prints the bare name, exactly as the approved artwork
+    # does, so a blank salutation costs nothing on the PDF.
+    salutation      = models.CharField(max_length=20, blank=True)
+    designation     = models.CharField(max_length=200, blank=True)
+    department      = models.CharField(max_length=200, blank=True)
+    work_location   = models.CharField(max_length=200, blank=True)
+    reporting_manager = models.CharField(max_length=200, blank=True)
+
+    # General Trade / Alternate Channels. Decides which National Sales Head's
+    # signature is printed, which is the only way the two certificates differ.
+    channel         = models.CharField(max_length=10, choices=CHANNEL_CHOICES,
+                                       default='gt', db_index=True)
+    # The award month as text, printed verbatim ('July 2026'). Text and not a
+    # DateField because the certificate's own blank says "Month:" — a quarter
+    # or a campaign name belongs there just as legitimately as a month, and a
+    # date column would force one of those to be invented as the 1st.
+    award_month     = models.CharField(max_length=60, blank=True, db_index=True)
+    # Stored as typed ('105', '104.5'). The % sign is part of the artwork.
+    achievement_percent = models.CharField(max_length=20, blank=True)
+    # Overrides the printed sentence outright. Exists so People & Culture can
+    # reword the citation without a release.
+    citation        = models.TextField(blank=True)
+    remarks         = models.TextField(blank=True)
+
+    pdf_file        = models.FileField(upload_to='stars_certificates/', null=True, blank=True)
+    email_sent      = models.BooleanField(default=False)
+    email_sent_at   = models.DateTimeField(null=True, blank=True)
+    email_address   = models.EmailField(blank=True)
+    # Comma/semicolon-separated CC recipients (reporting manager, the National
+    # Sales Head, P&C). Plain text, never queried on — same call as the
+    # warning letters.
+    cc_emails       = models.TextField(blank=True)
+    status          = models.CharField(max_length=20, default='pending',
+                                       choices=[('pending', 'Pending'), ('sent', 'Sent'),
+                                                ('failed', 'Failed')])
+    batch_id        = models.CharField(max_length=50, blank=True, db_index=True)
+    created_at      = models.DateTimeField(auto_now_add=True)
+    updated_at      = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    @property
+    def cc_list(self):
+        """cc_emails split into a clean list of addresses."""
+        raw = (self.cc_emails or '').replace(';', ',').replace('\n', ',')
+        return [e.strip() for e in raw.split(',') if e.strip()]
+
+    @property
+    def channel_label(self):
+        return self.get_channel_display()
+
+    def __str__(self):
+        who = self.employee_name or self.employee_code
+        return f"{who} - STARS {self.award_month or ''}".strip()
+
+
+class StarsCertificateBatch(models.Model):
+    """Bulk S.T.A.R.S run progress — mirrors WarningLetterBatch so the UI can
+    poll it the same way while certificates are produced on a background
+    thread."""
+    batch_id    = models.CharField(max_length=50, unique=True, db_index=True)
+    total       = models.IntegerField(default=0)
+    processed   = models.IntegerField(default=0)
+    generated   = models.IntegerField(default=0)
+    emailed     = models.IntegerField(default=0)
+    failed      = models.IntegerField(default=0)
+    send_emails = models.BooleanField(default=False)
+    status      = models.CharField(max_length=20, default='running')  # running / completed / error
+    errors      = models.JSONField(default=list, blank=True)
+    created_at  = models.DateTimeField(auto_now_add=True)
+    updated_at  = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"StarsBatch {self.batch_id} — {self.processed}/{self.total} ({self.status})"

@@ -1087,6 +1087,83 @@ is seven hundred people getting the greeting twice.
   work and rewriting the primary key of `PortalUser` and `ActivityLog` on a
   live MySQL install is not something to bundle into a mail tool.
 
+## Birthday & anniversary mail (`accounts/celebration_mail.py`) — 1 Jan is not a birthday
+
+A mail from People & Culture that arrives on the day by itself, so nobody is
+missed on a Sunday or on a plant floor. `manage.py send_celebration_wishes`,
+from cron. The in-portal wishes (`accounts/wishes.py`) are the other half and
+are unchanged — colleagues still wish each other on the dashboard.
+
+**The single most important fact here, and it is measured.** 35 of 622 active
+people carry a date of birth of **1 January** — 5.6% of the company on one day,
+against a 2.1 daily average and a second-placed real date (15 July) of 9. That
+is **16.3× the average day**, which no real population does, and their birth
+*years* spread normally across 1974–2004. It is the standard Indian HR stand-in
+for "date not known": the year came off an ID document or a stated age and the
+day/month were filled in as 01-01.
+
+So `PLACEHOLDER_BIRTHDAYS` holds `(1, 1)`, those birthdays are **held back and
+named**, and the command prints them with the fix (a real date in HRMS).
+Without it, 1 January would wish 35 people a happy birthday on a day that is
+not theirs, every year, from the company's own address. `--include-placeholder`
+is the escape hatch for once somebody confirms a date, and is never the default.
+
+**It applies to birthdays only.** A joining date on the 1st is not suspect —
+the same directory joins 25 people on 1 April, 24 on 1 October and 22 on
+1 July, because companies genuinely onboard in batches. Those anniversaries are
+real and are mailed. Applying the guard to both would silence every batch
+intake.
+
+The rest:
+
+- **Whose day it is, is computed in one place.** `wishes.next_occurrence` and
+  `wishes.occasion_date_for` decide it here too, and a test asserts the card
+  and the mail agree day by day. A second copy would let the card say 15 March
+  while the mail went on the 16th, invisible until somebody's birthday. It
+  inherits the leap-day fallback (29 Feb → the 28th) and "a first anniversary
+  has not happened yet" for free.
+- **The day is the campaign key**, so `BroadcastMailLog`'s unique
+  `(campaign, address)` makes the send idempotent *per day*:
+  `birthday-2027-03-15` can reach one person once. That is what makes the cron
+  safe to run hourly, safe to re-run after a failure, and safe for somebody
+  checking by hand — and next year is a new key rather than a second reading of
+  this one. The table is reused rather than copied, for the same reason there
+  is one send engine.
+- **A birthday mail never mentions age, and a test pins it** — no digit appears
+  in the subject or the text at all. The celebrations payload deliberately
+  carries no birth year; a mail printing an age is worse, because it is in
+  writing and from the company. Only the anniversary counts years, because
+  years of service is the point of an anniversary and is not private.
+- **The mail body IS the poster** — a dark card with a glow, the person's name
+  in large type, teal for a birthday and amber for an anniversary. Chosen over
+  a rendered image on purpose: an image needs a font on the server, is blocked
+  by default in several clients, is unreadable to a screen reader, and is drawn
+  at one fixed width. Tables and inline styles, gradients written as a
+  `background-color` then a `background-image` so Outlook renders the solid
+  underneath rather than nothing.
+- **The two copies of the letter say the same thing**, and a test checks it:
+  the text part is a real letter, not a note saying to turn HTML on.
+- `--preview <address>` sends both samples to one address and **writes no log
+  row**, so proof-reading cannot mark a real recipient done. It uses a made-up
+  name rather than a colleague's.
+- People HRMS holds no address for are **named**, not counted — they are still
+  on the dashboard card, so colleagues can wish them on screen, but no mail can
+  reach them. A held-back placeholder is not also listed there: one record under
+  two headings asks somebody to fix an address so a mail can go out on a day
+  that is not their birthday.
+- One person can have both occasions on one day and then gets two mails —
+  about two people a year across the directory. Honest, and it needs no third
+  design nobody ever sees.
+- **The cron is PORTAL-ONLY**, same rule and same reason as the FSSAI and PO
+  reminders: QA shares the directory and the mail account, so a real run there
+  mails the actual company a second time. **On QA, `--dry-run` or `--preview`
+  and nothing else.** Remember the host clock is `Etc/UTC` — subtract 5h30m
+  from the IST time meant.
+- The directory carries accounts as well as people (`A001`, named "Admin").
+  That one is caught by the placeholder guard today; a non-person with a
+  real-looking date of birth would not be, so it is worth a look if one ever
+  appears in the dry run.
+
 ## Never ask the database what day it is — MySQL here has no timezone tables
 
 `CONVERT_TZ` returns **NULL** on both MySQL installs. Verified on the live
@@ -2309,6 +2386,171 @@ Deleting rows out from under a published result leaves an announcement
 describing a count that no longer exists, and nothing afterwards could say
 that had happened. Taking the announcement back is one press and makes the
 sequence deliberate.
+
+## S.T.A.R.S certificates (`pms/stars_certificate.py`) — the artwork IS the page
+
+Letters Generator component #4, beside the appraisal, warning and arrears
+letters. It issues the monthly "Strive to Achieve Record Sales" certificate to
+sales people who beat their KPIs, for **General Trade and Alternate Channels**.
+
+**It is built differently from the other three, on purpose.** Those are prose
+on a letterhead, so reportlab lays them out from nothing. This is a designed
+certificate — gold scrollwork, three brand logos, the STARS AWARD plate, six
+UPLIFT discs, a foil seal, two signatures. Redrawing that in reportlab would
+be a reimplementation of somebody's artwork that slowly stops matching it. So
+the approved artwork is the page (`assets/stars_template.jpg`, built from the
+signed-off sample with the variable slots and the National Sales Head's
+signature erased) and only four things are drawn on top:
+
+    the name   the achievement %   the month   the signature   its title
+
+Everything else is a photograph of the approved design and cannot drift from
+it. Every geometry constant is a coordinate in the 3274×2313 artwork, measured
+off the sample — moving something means reading a pixel off the image, not
+guessing at points.
+
+**The channel is the dangerous field and is never guessed.** General Trade and
+Alternate Channels are signed by different National Sales Heads, and that
+signature is the only difference between the two certificates.
+`normalise_channel()` returns `(channel, was_recognised)` and **every caller
+acts on the second value**: a single create refuses, and a bulk upload refuses
+the whole sheet and **names the rows**. The fallback to GT exists only so the
+function has something to return. A certificate signed by the wrong head is
+invisible once it is out, and there is no recalling it.
+
+**The font is committed, and it is not Cambria.** The artwork is set in
+Cambria — on every designer's Windows machine, on neither server, and not ours
+to ship. `assets/fonts/Caladea-*.ttf` is the SIL OFL metric-compatible
+substitute (the one LibreOffice uses for this exact purpose). Measured against
+the sample: Cambria sets the citation line 1972px wide, Caladea 1975px, 0.15%
+apart. `TheTypeMatchesTheArtwork` pins that, because the day somebody swaps it
+for "something close enough" the overlay silently stops lining up with the
+gold rule it sits on.
+
+The rest:
+
+- **A long name shrinks; nothing is ever dropped.** `_fit()` — same rule as
+  the appraisal and warning letters.
+- **No figure is invented.** A blank percentage rewords the sentence rather
+  than printing `( %)`; a blank month prints nothing. `format_month` passes
+  free text through untouched, so "Q2 2026-27" on the Month line is as valid
+  as July 2026 — which is why `award_month` is **text, not a DateField**. A
+  date column would force a quarter to be invented as the 1st.
+- **The mail is People & Culture's own wording, verbatim**, not a paraphrase
+  to be tidied. Only the title, name, percentage and month are filled in.
+- **`/preview/` renders without saving anything** — no row, no mail — so
+  proof-reading five times does not fill the history with five awards for a
+  colleague who has not been told.
+- **Every endpoint is behind `AppKey.OFFER_LETTERS`**, like the FSSAI and PO
+  reminders and unlike the warning letters, which check the session only. One
+  press mails a named colleague from the company's address and the history
+  says who has been awarded what.
+- `extra_fields`-style wording changes: `citation` overrides the printed
+  sentence outright, so a reworded certificate needs no release.
+- **The channel decides two things now, not one.** `SIGNATURE_TITLES` holds
+  the post printed under the rule — `National Sales Head - GT` for General
+  Trade, `Sales Head - OT` for Alternate Channels. It was part of the artwork
+  and read "National Sales Head" on both samples; it is erased from the
+  template (box `2150,2166..2620,2222`, fill 254 to match the other erasures)
+  and drawn per channel. The right edge stops at 2620 because the navy corner
+  swoosh begins at 2660, and a test keeps the longest title inside that patch.
+- **Which signature belongs to which channel is an assumption.**
+  `stars_sign_gt.png` came from the sample showing 105% and
+  `stars_sign_alt.png` from the 104% one; nobody has confirmed which head
+  covers which channel. Swapping them is one line in `SIGNATURES`.
+
+## The Sales Performance Advisory letter — in the warning table, not a warning
+
+`WarningLetter.warning_type = 'sales_advisory'`. It shares that table and that
+whole pipeline because the flow around it is identical — upload, generate,
+mail, keep a record. It shares **none of the wording**: it names the operating
+standards rather than an incident, and it ends by offering support.
+
+- **`advisory_blocks()` is one list feeding BOTH the PDF and the email.** The
+  advisory is the rare letter whose mail body is the letter itself rather than
+  a covering note, so there are two renderings of the same words — and two
+  copies of a paragraph always eventually drift. A test walks every block and
+  asserts it appears in the mail.
+- **The figures live in `extra_fields`**, the column that exists precisely so
+  a number can change without a migration: `review_period`,
+  `improvement_period`, `min_hours`, `tc_calls`, `pc_percent`, plus `zone` and
+  the five actuals below. `ADVISORY_SHEET_FIELDS` is the one tuple the sheet
+  upload and the single-letter form both read, so the two cannot collect
+  different things.
+- **Standards have defaults; actuals have none, and that is the distinction.**
+  `ADVISORY_DEFAULTS` falls back to the first letter's figures. `ADVISORY_ACTUALS`
+  (`actual_hours`, `actual_tc`, `actual_pc`, `actual_aop`, `actual_compliance`)
+  falls back to **nothing**: a blank prints no sentence at all. A letter about
+  somebody's performance must never carry a figure nobody supplied, and `0` is
+  a real and damning reading. `advisory_concern_actuals()` writes the four
+  sentences; TC and PC share a bullet but are independent, so a letter holding
+  one states it without inventing the other, and both are compared against
+  *this letter's* standards rather than the defaults.
+- **The subject is People & Culture's own**, not the warnings'
+  "Private & Confidential" one: `advisory_subject()` gives
+  `Sales Performance Advisory & Expectations Letter -SL00123 (North)`, from the
+  employee code and `extra_fields['zone']`. Either identifier can be missing
+  and it still reads properly — an empty bracket or a dangling dash in a
+  subject line looks like a badly generated mail.
+- **Two Excel templates, not one.** `GET warning-letter/template/` gives the
+  warning sheet; `?type=sales_advisory` gives the advisory's, with the zone,
+  the two periods and the four actuals and **no incident columns** — it has no
+  incident. One sheet served both for a release and was reported as
+  confusing on 02-01-2027. The same pass dropped **Function, Grade, Cadre and
+  Date of Joining**, which were collected, stored and printed by nothing.
+  `HEADER_MAP` still understands all four, so an older filled sheet still
+  uploads, and a test proves every column either template prints is a key
+  that map knows — a renamed column does not fail, it silently stops feeding
+  the letter.
+- **The defaults are the first letter's figures, not company policy.** 45 TC
+  calls, 60% PC and 8 hours are what the Q1 2026 letter said. Nothing here
+  should be the reason a standard goes out of date in writing. All three are
+  in `HEADER_MAP` and `ADVISORY_SHEET_FIELDS` but **deliberately not columns
+  on the template** -- they are identical on every row of a run and HR asked
+  for fewer boxes. A quarter that has moved one adds a column named `Min
+  Hours`, `TC Plan` or `PC Plan` and it is read; the help sheet says so.
+- **The uploader works out which template it is reading, from the COLUMNS**
+  (`sheet_default` in the upload view) -- the advisory sheet carries the
+  periods and the actuals and none of the incident columns. That answer is
+  the fallback for a Warning Type cell that is blank or misspelt, and it is
+  the whole safety of a bulk advisory run. `_normalise_warning_type` used to
+  default to `'first'` whatever sheet it was reading, so **one typo turned an
+  advisory into a First Written Warning** -- disciplinary heading, "such
+  conduct is not in line with the standards of discipline", a Private &
+  Confidential subject, mailed to a colleague the letter exists to encourage.
+  Found by auditing the bulk path on 02-01-2027, before the first real run;
+  two of three rows on a generated template became warnings. The sheet NAME
+  is not used, because it is the first thing anybody renames. A misspelling
+  is no longer printed as the heading either, and `_known_warning_type` is
+  what lets the upload **name every row it fell back on** -- silently being
+  right most of the time is what made this survive review.
+- **The upload says when a row already has a letter of that kind dated the
+  same day.** Nothing stops the same sheet being uploaded twice and the
+  second run is indistinguishable from the first: two copies of a letter
+  about somebody's own performance, visible only in the history afterwards.
+  **Reported, never refused** -- a corrected letter or a bounced address is a
+  legitimate re-send, so this is the sentence that makes an accident visible
+  before the mails go, not a rule that blocks the deliberate case.
+- **The advisory's attachment is `<CODE>_Advisory <date>.pdf`**, and the PDF's
+  own title follows (`_warning_filename`, and `generate_warning_letter_pdf`'s
+  `title=`). It is mailed to the person it is about, who reads the filename
+  before the letter, and `_Warning` contradicts both the letter and its
+  subject line.
+- **The PDF still prints "Private & Confidential" in red on the advisory.**
+  That is the one place the two halves disagree: the mail subject drops it
+  deliberately, the page keeps it. Left as it is because it is People &
+  Culture's wording to decide, not a defect to fix quietly -- raised with
+  them on 02-01-2027.
+- **A title is dropped, never guessed.** No salutation means "Dear Saurabh
+  Awasthi"; the placeholder `Mr./Ms.` counts as none. Guessing somebody's
+  title from their name gets it wrong in writing, from the company, in a
+  letter about their performance.
+
+**Both of these go out from the HR letters account**
+(`OFFER_LETTER_EMAIL_HOST_USER`), the one the offer and arrears letters
+already use. The S.T.A.R.S sender is deliberately **not** overridable: one HR
+app password is one thing to rotate, and a second would sit unused until the
+day it expired unnoticed and only the certificates stopped sending.
 
 ## My ID card (`idcard/`) - own card only, photo kept off media/
 
