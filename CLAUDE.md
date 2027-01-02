@@ -2504,7 +2504,43 @@ standards rather than an incident, and it ends by offering support.
   the letter.
 - **The defaults are the first letter's figures, not company policy.** 45 TC
   calls, 60% PC and 8 hours are what the Q1 2026 letter said. Nothing here
-  should be the reason a standard goes out of date in writing.
+  should be the reason a standard goes out of date in writing. All three are
+  in `HEADER_MAP` and `ADVISORY_SHEET_FIELDS` but **deliberately not columns
+  on the template** -- they are identical on every row of a run and HR asked
+  for fewer boxes. A quarter that has moved one adds a column named `Min
+  Hours`, `TC Plan` or `PC Plan` and it is read; the help sheet says so.
+- **The uploader works out which template it is reading, from the COLUMNS**
+  (`sheet_default` in the upload view) -- the advisory sheet carries the
+  periods and the actuals and none of the incident columns. That answer is
+  the fallback for a Warning Type cell that is blank or misspelt, and it is
+  the whole safety of a bulk advisory run. `_normalise_warning_type` used to
+  default to `'first'` whatever sheet it was reading, so **one typo turned an
+  advisory into a First Written Warning** -- disciplinary heading, "such
+  conduct is not in line with the standards of discipline", a Private &
+  Confidential subject, mailed to a colleague the letter exists to encourage.
+  Found by auditing the bulk path on 02-01-2027, before the first real run;
+  two of three rows on a generated template became warnings. The sheet NAME
+  is not used, because it is the first thing anybody renames. A misspelling
+  is no longer printed as the heading either, and `_known_warning_type` is
+  what lets the upload **name every row it fell back on** -- silently being
+  right most of the time is what made this survive review.
+- **The upload says when a row already has a letter of that kind dated the
+  same day.** Nothing stops the same sheet being uploaded twice and the
+  second run is indistinguishable from the first: two copies of a letter
+  about somebody's own performance, visible only in the history afterwards.
+  **Reported, never refused** -- a corrected letter or a bounced address is a
+  legitimate re-send, so this is the sentence that makes an accident visible
+  before the mails go, not a rule that blocks the deliberate case.
+- **The advisory's attachment is `<CODE>_Advisory <date>.pdf`**, and the PDF's
+  own title follows (`_warning_filename`, and `generate_warning_letter_pdf`'s
+  `title=`). It is mailed to the person it is about, who reads the filename
+  before the letter, and `_Warning` contradicts both the letter and its
+  subject line.
+- **The PDF still prints "Private & Confidential" in red on the advisory.**
+  That is the one place the two halves disagree: the mail subject drops it
+  deliberately, the page keeps it. Left as it is because it is People &
+  Culture's wording to decide, not a defect to fix quietly -- raised with
+  them on 02-01-2027.
 - **A title is dropped, never guessed.** No salutation means "Dear Saurabh
   Awasthi"; the placeholder `Mr./Ms.` counts as none. Guessing somebody's
   title from their name gets it wrong in writing, from the company, in a
