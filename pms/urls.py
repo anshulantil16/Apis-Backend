@@ -7,6 +7,8 @@ from .views import (
     WarningLetterTemplateView, WarningLetterUploadView, WarningLetterCreateView,
     WarningLetterPDFView, WarningLetterBatchStatusView, WarningLetterHistoryView,
     WarningLetterDownloadAllView,
+    StarsTemplateView, StarsCreateView, StarsUploadView, StarsBatchStatusView,
+    StarsPDFView, StarsPreviewView, StarsHistoryView, StarsDownloadAllView,
     ArrearsTemplateView, ArrearsUploadView, ArrearsBatchStatusView,
     ArrearsPDFView, ArrearsHistoryView, ArrearsDownloadAllView,
     WelcomeAboardPreviewView, WelcomeAboardCreateView, WelcomeAboardSendView,
@@ -47,6 +49,18 @@ urlpatterns = [
     path('warning-letter/history/',   WarningLetterHistoryView.as_view()),
     path('warning-letter/download-all/', WarningLetterDownloadAllView.as_view()),
     path('warning-letter/<int:warning_letter_id>/pdf/', WarningLetterPDFView.as_view()),
+
+    # S.T.A.R.S Award certificates (Letters Generator component #4).
+    # Every one of these is behind AppKey.OFFER_LETTERS - see the module
+    # docstring; the other letters above check the session only.
+    path('stars-certificate/template/',     StarsTemplateView.as_view()),
+    path('stars-certificate/create/',       StarsCreateView.as_view()),
+    path('stars-certificate/upload/',       StarsUploadView.as_view()),
+    path('stars-certificate/preview/',      StarsPreviewView.as_view()),
+    path('stars-certificate/batch/<str:batch_id>/', StarsBatchStatusView.as_view()),
+    path('stars-certificate/history/',      StarsHistoryView.as_view()),
+    path('stars-certificate/download-all/', StarsDownloadAllView.as_view()),
+    path('stars-certificate/<int:certificate_id>/pdf/', StarsPDFView.as_view()),
 
     # Welcome Aboard — the new-joiner announcement circulated to the company.
     # No upload/batch pair here: joiners arrive one at a time and the poster

@@ -9,6 +9,7 @@ Split out of a single 2,700-line module so it is obvious what controls what:
     warning_letters.py  warning / disciplinary letters
     arrears_letters.py  arrears compensation structures
     welcome_aboard.py   new-joiner Welcome Aboard announcements
+    stars_certificates.py  S.T.A.R.S Award certificates
 
 Everything is re-exported here, so `from .views import SomeView` and
 `from pms.views import helper` keep working exactly as before the split.
@@ -22,6 +23,7 @@ from .arrears_letters import * # noqa: F401,F403
 from .welcome_aboard import *  # noqa: F401,F403
 from .fssai_reminders import * # noqa: F401,F403
 from .po_reminders import * # noqa: F401,F403
+from .stars_certificates import *  # noqa: F401,F403
 
 # `import *` skips underscore-prefixed names, but urls.py and the letter
 # modules rely on several of them — re-export explicitly.

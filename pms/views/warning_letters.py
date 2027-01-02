@@ -31,6 +31,12 @@ WARNING_TYPE_ALIASES = {
     '2nd': 'second', '2nd written warning': 'second',
     'final': 'final', 'final warning': 'final', 'final written warning': 'final',
     'show cause': 'show_cause', 'show_cause': 'show_cause', 'show cause notice': 'show_cause',
+    'sales advisory': 'sales_advisory', 'sales_advisory': 'sales_advisory',
+    'advisory': 'sales_advisory',
+    'sales performance advisory': 'sales_advisory',
+    'sales performance advisory & expectations letter': 'sales_advisory',
+    'sales performance advisory and expectations letter': 'sales_advisory',
+    'performance advisory': 'sales_advisory',
 }
 
 
@@ -81,6 +87,7 @@ def _build_warning_pdf(w):
                      'function': w.function, 'grade': w.grade, 'cadre': w.cadre,
                      'date_of_joining': w.date_of_joining},
         remarks=w.remarks,
+        extra_fields=w.extra_fields,
     )
 
 
@@ -133,7 +140,9 @@ def _generate_and_maybe_send(w, send_email, mail_conn=None):
               if e.strip().lower() != (w.email_address or '').strip().lower()]
         send_warning_letter_email(w.email_address, w.employee_name, _io.BytesIO(pdf_bytes),
                                   w.type_label, w.id, connection=mail_conn,
-                                  filename=_warning_filename(w), cc=cc)
+                                  filename=_warning_filename(w), cc=cc,
+                                  warning_type=w.warning_type, salutation=w.salutation,
+                                  extra_fields=w.extra_fields)
         w.status = 'sent'
         w.email_sent = True
         w.email_sent_at = timezone.now()

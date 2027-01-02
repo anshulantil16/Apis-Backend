@@ -2387,6 +2387,100 @@ describing a count that no longer exists, and nothing afterwards could say
 that had happened. Taking the announcement back is one press and makes the
 sequence deliberate.
 
+## S.T.A.R.S certificates (`pms/stars_certificate.py`) — the artwork IS the page
+
+Letters Generator component #4, beside the appraisal, warning and arrears
+letters. It issues the monthly "Strive to Achieve Record Sales" certificate to
+sales people who beat their KPIs, for **General Trade and Alternate Channels**.
+
+**It is built differently from the other three, on purpose.** Those are prose
+on a letterhead, so reportlab lays them out from nothing. This is a designed
+certificate — gold scrollwork, three brand logos, the STARS AWARD plate, six
+UPLIFT discs, a foil seal, two signatures. Redrawing that in reportlab would
+be a reimplementation of somebody's artwork that slowly stops matching it. So
+the approved artwork is the page (`assets/stars_template.jpg`, built from the
+signed-off sample with the variable slots and the National Sales Head's
+signature erased) and only four things are drawn on top:
+
+    the name     the achievement %     the month     which NSH signed
+
+Everything else is a photograph of the approved design and cannot drift from
+it. Every geometry constant is a coordinate in the 3274×2313 artwork, measured
+off the sample — moving something means reading a pixel off the image, not
+guessing at points.
+
+**The channel is the dangerous field and is never guessed.** General Trade and
+Alternate Channels are signed by different National Sales Heads, and that
+signature is the only difference between the two certificates.
+`normalise_channel()` returns `(channel, was_recognised)` and **every caller
+acts on the second value**: a single create refuses, and a bulk upload refuses
+the whole sheet and **names the rows**. The fallback to GT exists only so the
+function has something to return. A certificate signed by the wrong head is
+invisible once it is out, and there is no recalling it.
+
+**The font is committed, and it is not Cambria.** The artwork is set in
+Cambria — on every designer's Windows machine, on neither server, and not ours
+to ship. `assets/fonts/Caladea-*.ttf` is the SIL OFL metric-compatible
+substitute (the one LibreOffice uses for this exact purpose). Measured against
+the sample: Cambria sets the citation line 1972px wide, Caladea 1975px, 0.15%
+apart. `TheTypeMatchesTheArtwork` pins that, because the day somebody swaps it
+for "something close enough" the overlay silently stops lining up with the
+gold rule it sits on.
+
+The rest:
+
+- **A long name shrinks; nothing is ever dropped.** `_fit()` — same rule as
+  the appraisal and warning letters.
+- **No figure is invented.** A blank percentage rewords the sentence rather
+  than printing `( %)`; a blank month prints nothing. `format_month` passes
+  free text through untouched, so "Q2 2026-27" on the Month line is as valid
+  as July 2026 — which is why `award_month` is **text, not a DateField**. A
+  date column would force a quarter to be invented as the 1st.
+- **The mail is People & Culture's own wording, verbatim**, not a paraphrase
+  to be tidied. Only the title, name, percentage and month are filled in.
+- **`/preview/` renders without saving anything** — no row, no mail — so
+  proof-reading five times does not fill the history with five awards for a
+  colleague who has not been told.
+- **Every endpoint is behind `AppKey.OFFER_LETTERS`**, like the FSSAI and PO
+  reminders and unlike the warning letters, which check the session only. One
+  press mails a named colleague from the company's address and the history
+  says who has been awarded what.
+- `extra_fields`-style wording changes: `citation` overrides the printed
+  sentence outright, so a reworded certificate needs no release.
+- **Which signature belongs to which channel is an assumption.**
+  `stars_sign_gt.png` came from the sample showing 105% and
+  `stars_sign_alt.png` from the 104% one; nobody has confirmed which head
+  covers which channel. Swapping them is one line in `SIGNATURES`.
+
+## The Sales Performance Advisory letter — in the warning table, not a warning
+
+`WarningLetter.warning_type = 'sales_advisory'`. It shares that table and that
+whole pipeline because the flow around it is identical — upload, generate,
+mail, keep a record. It shares **none of the wording**: it names the operating
+standards rather than an incident, and it ends by offering support.
+
+- **`advisory_blocks()` is one list feeding BOTH the PDF and the email.** The
+  advisory is the rare letter whose mail body is the letter itself rather than
+  a covering note, so there are two renderings of the same words — and two
+  copies of a paragraph always eventually drift. A test walks every block and
+  asserts it appears in the mail.
+- **The figures live in `extra_fields`**, the column that exists precisely so
+  a number can change without a migration: `review_period`,
+  `improvement_period`, `min_hours`, `tc_calls`, `pc_percent`.
+- **The defaults are the first letter's figures, not company policy.** 45 TC
+  calls, 60% PC and 8 hours are what the Q1 2026 letter said. Nothing here
+  should be the reason a standard goes out of date in writing.
+- **A title is dropped, never guessed.** No salutation means "Dear Saurabh
+  Awasthi"; the placeholder `Mr./Ms.` counts as none. Guessing somebody's
+  title from their name gets it wrong in writing, from the company, in a
+  letter about their performance.
+
+**Both of these go out from the HR letters account**
+(`OFFER_LETTER_EMAIL_HOST_USER`), the one the offer and arrears letters
+already use. The S.T.A.R.S sender is deliberately **not** overridable: one HR
+app password is one thing to rotate, and a second would sit unused until the
+day it expired unnoticed and only the certificates stopped sending.
+
 ## My ID card (`idcard/`) - own card only, photo kept off media/
 
 `/api/idcard/me/` (GET, PATCH), `/api/idcard/me/photo/` (POST, DELETE). The
